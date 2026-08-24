@@ -40,3 +40,8 @@ outputs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Desktop workbench (v1.1)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
