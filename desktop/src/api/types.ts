@@ -1,0 +1,151 @@
+export type ApprovalChoice =
+  | "approve"
+  | "reject"
+  | "extend"
+  | "finalize_draft"
+  | "cancel";
+
+export type ConnectionSource = "tauri" | "env" | "manual";
+
+export interface BackendConnection {
+  baseUrl: string;
+  token: string;
+  source: ConnectionSource;
+}
+
+export interface HealthResponse {
+  status: string;
+  version: string;
+  workspace: string;
+}
+
+export interface AgentSummary {
+  id: string;
+  name: string;
+  role: string;
+  model: string;
+}
+
+export interface WorkspaceResponse {
+  name: string;
+  root_dir: string;
+  lead_agent_id: string;
+  approval_on: string[];
+  max_turns_per_task: number;
+  max_hops_per_request: number;
+  packet_char_budget: number;
+  turn_timeout_seconds: number;
+  agents: AgentSummary[];
+}
+
+export interface ModelCheckResponse {
+  ok: boolean;
+  missing_models: string[];
+  error: string | null;
+}
+
+export interface CreateTaskRequest {
+  request: string;
+}
+
+export interface CreateTaskResponse {
+  channel_id: string;
+  root_task_id: string;
+  status: string;
+}
+
+export interface ResumeTaskResponse {
+  channel_id: string;
+  root_task_id: string;
+  task_id: string;
+  status: string;
+}
+
+export interface CancelTaskResponse {
+  cancelled_task_ids: string[];
+}
+
+export interface ChannelSummary {
+  id: string;
+  workspace_name: string;
+  lead_agent_id: string;
+  status: string;
+  created_at: string;
+  task_count: number;
+  pending_approvals: number;
+  root_status: string | null;
+}
+
+export interface TaskResponse {
+  id: string;
+  channel_id: string;
+  parent_task_id: string | null;
+  owner_agent_id: string;
+  status: string;
+  turn_count: number;
+  hop_count: number;
+  attempts: number;
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MessageResponse {
+  id: string;
+  channel_id: string;
+  task_id: string | null;
+  author_kind: string;
+  author_id: string;
+  author_label: string;
+  content: string;
+  created_at: string;
+}
+
+export interface ProposedArtifact {
+  name: string;
+  content: string;
+}
+
+export interface ApprovalResponse {
+  id: string;
+  task_id: string;
+  agent_id: string;
+  action_kind: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  status: string;
+  feedback: string | null;
+  created_at: string;
+  resolved_at: string | null;
+}
+
+export interface RespondApprovalRequest {
+  choice: ApprovalChoice;
+  feedback?: string | null;
+  extra_turns?: number;
+}
+
+export interface RespondApprovalResponse {
+  approval_id: string;
+  accepted: boolean;
+}
+
+export interface ArtifactSummary {
+  name: string;
+  size_bytes: number;
+}
+
+export interface ArtifactContentResponse {
+  name: string;
+  content: string;
+}
+
+export interface EventEnvelope {
+  seq: number;
+  event_id: string;
+  type: string;
+  channel_id: string | null;
+  task_id: string | null;
+  timestamp: string;
+  payload: Record<string, unknown>;
+}
