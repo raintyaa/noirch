@@ -1,0 +1,302 @@
+"""OpenAI-compatible router adapter (9Router) with retries, 429 pause, and redaction."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from typing import cast
+
+import httpx
+
+from noirch.adapters.base import (
+    AdapterCapabilities,
+    AdapterErrorKind,
+    TokenUsage,
+    TurnError,
+    TurnResult,
+)
+from noirch.config import HostConfig, redact_secrets
+from noirch.domain.models import ContextPacket
+
+DEFAULT_RETRY_DELAYS: tuple[float, ...] = (2.0, 8.0)
+_MAX_ERROR_CHARS = 500
+
+
+class RouterCatalogError(RuntimeError):
+    """Raised when querying or parsing the router `/models` catalog fails."""
+
+
+def _safe_error_text(raw: str, config: HostConfig) -> str:
+    redacted = redact_secrets(raw.strip(), config.secrets())
+    if len(redacted) > _MAX_ERROR_CHARS:
+        return f"{redacted[: _MAX_ERROR_CHARS - 3]}..."
+    return redacted
+
+
+async def _await_or_cancel[T](
+    coro: Awaitable[T],
+    cancel_event: asyncio.Event,
+) -> tuple[bool, T | None]:
+    """Await `coro` unless `cancel_event` fires first.
+
+    Returns `(cancelled, value)`.
+    """
+
+    async def _run_work() -> T:
+        return await coro
+
+    work_task = asyncio.create_task(_run_work())
+    cancel_task = asyncio.create_task(cancel_event.wait())
+    done, pending = await asyncio.wait(
+        {work_task, cancel_task},
+        return_when=asyncio.FIRST_COMPLETED,
+    )
+    for task in pending:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    if cancel_task in done and work_task not in done:
+        return True, None
+    return False, work_task.result()
+
+
+def _parse_usage(payload: dict[str, object]) -> TokenUsage | None:
+    raw_usage = payload.get("usage")
+    if not isinstance(raw_usage, dict):
+        return None
+    usage = cast(dict[str, object], raw_usage)
+    prompt = usage.get("prompt_tokens")
+    completion = usage.get("completion_tokens")
+    total = usage.get("total_tokens")
+    return TokenUsage(
+        prompt_tokens=prompt if isinstance(prompt, int) and not isinstance(prompt, bool) else 0,
+        completion_tokens=(
+            completion if isinstance(completion, int) and not isinstance(completion, bool) else 0
+        ),
+        total_tokens=total if isinstance(total, int) and not isinstance(total, bool) else 0,
+    )
+
+
+def _parse_choice_content(payload: object) -> tuple[str | None, TokenUsage | None]:
+    if not isinstance(payload, dict):
+        return None, None
+    body = cast(dict[str, object], payload)
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None, None
+    first = cast(object, choices[0])
+    if not isinstance(first, dict):
+        return None, None
+    first_dict = cast(dict[str, object], first)
+    message = first_dict.get("message")
+    if not isinstance(message, dict):
+        return None, None
+    content = cast(dict[str, object], message).get("content")
+    if not isinstance(content, str) or not content.strip():
+        return None, None
+    return content, _parse_usage(body)
+
+
+def _parse_model_ids(payload: object) -> set[str]:
+    if not isinstance(payload, dict):
+        raise RouterCatalogError("Invalid /models response: expected a JSON object.")
+    raw_data = cast(dict[str, object], payload).get("data")
+    if not isinstance(raw_data, list):
+        raise RouterCatalogError("Invalid /models response: missing 'data' array.")
+    model_ids: set[str] = set()
+    for item in cast(list[object], raw_data):
+        if isinstance(item, dict):
+            model_id = cast(dict[str, object], item).get("id")
+            if isinstance(model_id, str) and model_id.strip():
+                model_ids.add(model_id.strip())
+    return model_ids
+
+
+class RouterAPIAdapter:
+    """Async OpenAI-compatible client pointing to host-configured router endpoint."""
+
+    def __init__(
+        self,
+        config: HostConfig,
+        *,
+        timeout_seconds: float = 120.0,
+        retry_delays: tuple[float, ...] = DEFAULT_RETRY_DELAYS,
+        transport: httpx.AsyncBaseTransport | None = None,
+        sleep_fn: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._config = config
+        self._timeout_seconds = timeout_seconds
+        self._retry_delays = retry_delays
+        self._transport = transport
+        self._sleep_fn = sleep_fn
+
+    def capabilities(self) -> AdapterCapabilities:
+        return AdapterCapabilities(streaming=False, supports_cancel=True)
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self._config.router_api_key:
+            headers["Authorization"] = f"Bearer {self._config.router_api_key}"
+        return headers
+
+    def _client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=self._timeout_seconds,
+            transport=self._transport,
+        )
+
+    async def list_models(self) -> set[str]:
+        """Fetch available model IDs from `GET {router_base_url}/models`."""
+        url = f"{self._config.router_base_url}/models"
+        try:
+            async with self._client() as client:
+                response = await client.get(url, headers=self._headers())
+        except httpx.HTTPError as exc:
+            raise RouterCatalogError(
+                f"Failed to query router /models: {_safe_error_text(str(exc), self._config)}"
+            ) from exc
+
+        if response.status_code != 200:
+            detail = _safe_error_text(response.text, self._config)
+            raise RouterCatalogError(
+                f"Router /models returned HTTP {response.status_code}: {detail}"
+            )
+
+        try:
+            payload: object = response.json()
+        except ValueError as exc:
+            raise RouterCatalogError(
+                f"Router /models returned invalid JSON: {_safe_error_text(str(exc), self._config)}"
+            ) from exc
+
+        return _parse_model_ids(payload)
+
+    async def validate_models(self, required_models: set[str]) -> list[str]:
+        """Return sorted model IDs from `required_models` missing from the router catalog."""
+        available = await self.list_models()
+        return sorted(required_models - available)
+
+    async def run_turn(
+        self,
+        packet: ContextPacket,
+        cancel_event: asyncio.Event,
+    ) -> TurnResult:
+        """Execute one chat completion turn with bounded retries and 429 pause policy."""
+        url = f"{self._config.router_base_url}/chat/completions"
+        request_body: dict[str, object] = {
+            "model": packet.model,
+            "messages": [
+                {"role": "system", "content": packet.system_prompt},
+                {"role": "user", "content": packet.user_prompt},
+            ],
+            "temperature": 0.2,
+        }
+        max_attempts = 1 + len(self._retry_delays)
+        last_error = TurnError(
+            kind=AdapterErrorKind.PROVIDER_ERROR,
+            message="Router turn failed before receiving a response.",
+        )
+
+        async with self._client() as client:
+            for attempt in range(max_attempts):
+                if cancel_event.is_set():
+                    return TurnResult.failure(
+                        TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                    )
+
+                try:
+                    cancelled, response = await _await_or_cancel(
+                        client.post(url, headers=self._headers(), json=request_body),
+                        cancel_event,
+                    )
+                except httpx.TimeoutException as exc:
+                    last_error = TurnError(
+                        kind=AdapterErrorKind.TIMEOUT,
+                        message=(
+                            f"Router request timed out: {_safe_error_text(str(exc), self._config)}"
+                        ),
+                        retryable=True,
+                    )
+                except httpx.HTTPError as exc:
+                    last_error = TurnError(
+                        kind=AdapterErrorKind.PROVIDER_ERROR,
+                        message=(f"Router HTTP error: {_safe_error_text(str(exc), self._config)}"),
+                        retryable=True,
+                    )
+                else:
+                    if cancelled or response is None:
+                        return TurnResult.failure(
+                            TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                        )
+
+                    if response.status_code == 200:
+                        try:
+                            payload: object = response.json()
+                        except ValueError as exc:
+                            return TurnResult.failure(
+                                TurnError(
+                                    kind=AdapterErrorKind.INVALID_OUTPUT,
+                                    message=(
+                                        "Router returned invalid JSON: "
+                                        f"{_safe_error_text(str(exc), self._config)}"
+                                    ),
+                                    status_code=200,
+                                    retryable=False,
+                                )
+                            )
+                        content, usage = _parse_choice_content(payload)
+                        if content is None:
+                            return TurnResult.failure(
+                                TurnError(
+                                    kind=AdapterErrorKind.INVALID_OUTPUT,
+                                    message=(
+                                        "Router response missing non-empty "
+                                        "choices[0].message.content."
+                                    ),
+                                    status_code=200,
+                                    retryable=False,
+                                )
+                            )
+                        return TurnResult.success(content, usage=usage)
+
+                    detail = _safe_error_text(response.text, self._config)
+                    if response.status_code == 429:
+                        return TurnResult.failure(
+                            TurnError(
+                                kind=AdapterErrorKind.USAGE_LIMIT,
+                                message=f"Router usage limit (HTTP 429): {detail}",
+                                status_code=429,
+                                retryable=False,
+                            )
+                        )
+
+                    if response.status_code >= 500:
+                        last_error = TurnError(
+                            kind=AdapterErrorKind.PROVIDER_ERROR,
+                            message=f"Router server error (HTTP {response.status_code}): {detail}",
+                            status_code=response.status_code,
+                            retryable=True,
+                        )
+                    else:
+                        return TurnResult.failure(
+                            TurnError(
+                                kind=AdapterErrorKind.PROVIDER_ERROR,
+                                message=(
+                                    f"Router client error (HTTP {response.status_code}): {detail}"
+                                ),
+                                status_code=response.status_code,
+                                retryable=False,
+                            )
+                        )
+
+                if attempt < len(self._retry_delays):
+                    delay = self._retry_delays[attempt]
+                    cancelled, _ = await _await_or_cancel(self._sleep_fn(delay), cancel_event)
+                    if cancelled:
+                        return TurnResult.failure(
+                            TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                        )
+
+        return TurnResult.failure(last_error)

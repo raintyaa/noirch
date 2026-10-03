@@ -1,0 +1,243 @@
+"""Unit tests for RouterAPIAdapter using httpx.MockTransport."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from noirch.adapters.base import AdapterErrorKind
+from noirch.adapters.router_api import DEFAULT_RETRY_DELAYS, RouterAPIAdapter, RouterCatalogError
+from noirch.config import REDACTED, HostConfig
+from noirch.domain.models import ContextPacket
+
+SECRET = "sk-noirch-test-secret-7777"
+
+
+def _config(api_key: str | None = SECRET) -> HostConfig:
+    return HostConfig(router_base_url="http://127.0.0.1:20128/v1", router_api_key=api_key)
+
+
+def _packet() -> ContextPacket:
+    return ContextPacket(
+        channel_id="ch-1",
+        task_id="task-1",
+        agent_id="strategist",
+        model="ag/gemini-4-argon-high",
+        system_prompt="You plan cleanly.",
+        user_prompt="Draft an outline.",
+        char_count=34,
+        omitted_messages=0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_turn_success_parses_content_usage_and_headers() -> None:
+    seen_auth: list[str | None] = []
+    seen_models: list[object] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/chat/completions"
+        seen_auth.append(request.headers.get("Authorization"))
+        body = json.loads(request.content.decode("utf-8"))
+        seen_models.append(body["model"])
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": '{"reply":"ok","action":"final"}',
+                        }
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
+            },
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    result = await adapter.run_turn(_packet(), asyncio.Event())
+
+    assert result.ok
+    assert result.raw_text == '{"reply":"ok","action":"final"}'
+    assert result.usage is not None
+    assert result.usage.prompt_tokens == 12
+    assert result.usage.completion_tokens == 8
+    assert result.usage.total_tokens == 20
+    assert seen_auth == [f"Bearer {SECRET}"]
+    assert seen_models == ["ag/gemini-4-argon-high"]
+
+
+@pytest.mark.asyncio
+async def test_list_and_validate_models_and_redacts_catalog_error() -> None:
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/models"
+        return httpx.Response(
+            200,
+            json={"data": [{"id": "ag/gemini-4-argon-high"}, {"id": "ag/claude-sonnet-5-5"}]},
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(ok_handler))
+    missing = await adapter.validate_models({"ag/gemini-4-argon-high", "missing/model"})
+    assert missing == ["missing/model"]
+
+    def err_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, text=f"Invalid key {SECRET}")
+
+    err_adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(err_handler))
+    with pytest.raises(RouterCatalogError) as exc_info:
+        await err_adapter.list_models()
+    assert SECRET not in str(exc_info.value)
+    assert REDACTED in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_http_429_pauses_immediately_without_retry() -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, text="quota exceeded")
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    adapter = RouterAPIAdapter(
+        _config(),
+        transport=httpx.MockTransport(handler),
+        sleep_fn=fake_sleep,
+    )
+    result = await adapter.run_turn(_packet(), asyncio.Event())
+
+    assert not result.ok and result.error is not None
+    assert result.error.kind is AdapterErrorKind.USAGE_LIMIT
+    assert result.error.status_code == 429
+    assert result.error.retryable is False
+    assert calls == 1
+    assert sleeps == []
+
+
+@pytest.mark.asyncio
+async def test_http_503_retries_with_backoff_then_succeeds_or_fails() -> None:
+    attempts = 0
+    sleeps: list[float] = []
+
+    def flaky_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            return httpx.Response(503, text="temporarily unavailable")
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"reply":"recovered","action":"final"}'}}]},
+        )
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    adapter = RouterAPIAdapter(
+        _config(),
+        transport=httpx.MockTransport(flaky_handler),
+        sleep_fn=fake_sleep,
+    )
+    ok_res = await adapter.run_turn(_packet(), asyncio.Event())
+    assert ok_res.ok and attempts == 3
+    assert tuple(sleeps) == DEFAULT_RETRY_DELAYS == (2.0, 8.0)
+
+    # Now test exhaustion and secret redaction.
+    fail_calls = 0
+    fail_sleeps: list[float] = []
+
+    def always_500(_request: httpx.Request) -> httpx.Response:
+        nonlocal fail_calls
+        fail_calls += 1
+        return httpx.Response(500, text=f"Upstream echoed Bearer {SECRET}")
+
+    async def record_sleep(delay: float) -> None:
+        fail_sleeps.append(delay)
+
+    fail_adapter = RouterAPIAdapter(
+        _config(),
+        transport=httpx.MockTransport(always_500),
+        sleep_fn=record_sleep,
+    )
+    fail_res = await fail_adapter.run_turn(_packet(), asyncio.Event())
+    assert not fail_res.ok and fail_res.error is not None
+    assert fail_res.error.kind is AdapterErrorKind.PROVIDER_ERROR
+    assert fail_calls == 3
+    assert tuple(fail_sleeps) == (2.0, 8.0)
+    assert SECRET not in fail_res.error.message
+    assert REDACTED in fail_res.error.message
+
+
+@pytest.mark.asyncio
+async def test_timeout_retries_and_401_does_not_retry() -> None:
+    timeout_calls = 0
+    sleeps: list[float] = []
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        nonlocal timeout_calls
+        timeout_calls += 1
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    t_adapter = RouterAPIAdapter(
+        _config(),
+        transport=httpx.MockTransport(timeout_handler),
+        sleep_fn=fake_sleep,
+    )
+    t_res = await t_adapter.run_turn(_packet(), asyncio.Event())
+    assert not t_res.ok and t_res.error is not None
+    assert t_res.error.kind is AdapterErrorKind.TIMEOUT
+    assert timeout_calls == 3
+    assert tuple(sleeps) == (2.0, 8.0)
+
+    auth_calls = 0
+    auth_sleeps: list[float] = []
+
+    def auth_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal auth_calls
+        auth_calls += 1
+        return httpx.Response(401, text=f"bad key {SECRET}")
+
+    async def record_auth_sleep(delay: float) -> None:
+        auth_sleeps.append(delay)
+
+    a_adapter = RouterAPIAdapter(
+        _config(),
+        transport=httpx.MockTransport(auth_handler),
+        sleep_fn=record_auth_sleep,
+    )
+    a_res = await a_adapter.run_turn(_packet(), asyncio.Event())
+    assert not a_res.ok and a_res.error is not None
+    assert a_res.error.kind is AdapterErrorKind.PROVIDER_ERROR
+    assert a_res.error.status_code == 401
+    assert a_res.error.retryable is False
+    assert auth_calls == 1
+    assert auth_sleeps == []
+    assert SECRET not in a_res.error.message
+
+
+@pytest.mark.asyncio
+async def test_pre_cancelled_event_skips_http_call() -> None:
+    calls = 0
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={})
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    cancel = asyncio.Event()
+    cancel.set()
+    res = await adapter.run_turn(_packet(), cancel)
+    assert not res.ok and res.error is not None
+    assert res.error.kind is AdapterErrorKind.CANCELLED
+    assert calls == 0
