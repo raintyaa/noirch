@@ -399,3 +399,110 @@ impl Drop for BackendManager {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("noirch-tauri-test-{label}-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ephemeral_token_is_64_lowercase_hex_and_unique() {
+        let tok_a = generate_ephemeral_token().unwrap();
+        let tok_b = generate_ephemeral_token().unwrap();
+
+        assert_eq!(tok_a.len(), 64);
+        assert!(tok_a.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert_ne!(tok_a, tok_b);
+    }
+
+    #[test]
+    fn connection_payload_redacts_debug_and_serializes_camelcase() {
+        let secret = "super-secret-ephemeral-token-value";
+        let payload = BackendConnectionPayload {
+            base_url: "http://127.0.0.1:8765".to_string(),
+            token: secret.to_string(),
+        };
+
+        let dbg = format!("{payload:?}");
+        assert!(dbg.contains("<redacted>"));
+        assert!(!dbg.contains(secret));
+
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json["baseUrl"], "http://127.0.0.1:8765");
+        assert_eq!(json["token"], secret);
+        assert!(json.get("base_url").is_none());
+    }
+
+    #[test]
+    fn pick_free_loopback_port_returns_nonzero() {
+        let port = pick_free_loopback_port().unwrap();
+        assert!(port > 0);
+    }
+
+    #[test]
+    fn discover_workspace_handles_explicit_nested_and_missing() {
+        let root = make_temp_dir("discover");
+        let explicit_ws = root.join("custom-ws");
+        fs::create_dir_all(&explicit_ws).unwrap();
+        fs::write(explicit_ws.join("workspace.yaml"), "name: custom\n").unwrap();
+
+        let found_explicit = discover_workspace(Some(&explicit_ws), &[]).unwrap();
+        assert_eq!(
+            found_explicit,
+            explicit_ws.canonicalize().unwrap_or_else(|_| explicit_ws.clone())
+        );
+
+        let demo_ws = root.join("repo").join("examples").join("demo-workspace");
+        let nested_child = root.join("repo").join("desktop").join("src-tauri");
+        fs::create_dir_all(&demo_ws).unwrap();
+        fs::create_dir_all(&nested_child).unwrap();
+        fs::write(demo_ws.join("workspace.yaml"), "name: demo\n").unwrap();
+
+        let found_demo = discover_workspace(None, &[nested_child]).unwrap();
+        assert_eq!(found_demo, demo_ws.canonicalize().unwrap_or(demo_ws));
+
+        let empty_dir = root.join("empty");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert!(discover_workspace(None, &[empty_dir]).is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_launcher_respects_override_venv_and_path_fallback() {
+        let override_cmd = resolve_launcher(Some("C:\\custom\\noirch.exe"), &[]);
+        assert_eq!(override_cmd.program, PathBuf::from("C:\\custom\\noirch.exe"));
+
+        let root = make_temp_dir("launcher");
+        let venv_bin = if cfg!(windows) {
+            root.join(".venv").join("Scripts").join("noirch.exe")
+        } else {
+            root.join(".venv").join("bin").join("noirch")
+        };
+        let nested = root.join("desktop").join("sub");
+        fs::create_dir_all(venv_bin.parent().unwrap()).unwrap();
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(&venv_bin, b"stub").unwrap();
+
+        let found_venv = resolve_launcher(None, &[nested]);
+        assert_eq!(found_venv.program, venv_bin);
+
+        let empty = make_temp_dir("launcher-empty");
+        let fallback = resolve_launcher(None, &[empty.clone()]);
+        assert_eq!(fallback.program, PathBuf::from("noirch"));
+
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&empty);
+    }
+}
