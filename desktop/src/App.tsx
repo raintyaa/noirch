@@ -1,7 +1,449 @@
-export function App() {
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { NoirchClient } from "./api/client";
+import { normalizeBaseUrl, resolveInitialConnection } from "./api/connection";
+import { EventStreamClient, type EventStreamStatus } from "./api/events";
+import type {
+  ApprovalResponse,
+  BackendConnection,
+  ChannelSummary,
+  MessageResponse,
+  RespondApprovalRequest,
+  TaskResponse,
+  WorkspaceResponse,
+} from "./api/types";
+import { Composer } from "./components/Composer";
+import { ConnectionBar } from "./components/ConnectionBar";
+import {
+  type ChannelArtifactItem,
+  InspectorPanel,
+  type SelectedArtifactState,
+} from "./components/InspectorPanel";
+import { Sidebar } from "./components/Sidebar";
+import { StatusBadge } from "./components/StatusBadge";
+import { TranscriptView } from "./components/TranscriptView";
+
+export interface AppProps {
+  initialConnection?: BackendConnection;
+  clientFactory?: (baseUrl: string, token: string) => NoirchClient;
+  disableWebSocket?: boolean;
+}
+
+interface BannerState {
+  tone: "error" | "success" | "amber";
+  text: string;
+}
+
+function defaultClientFactory(baseUrl: string, token: string): NoirchClient {
+  return new NoirchClient(baseUrl, token);
+}
+
+export function App({
+  initialConnection,
+  clientFactory = defaultClientFactory,
+  disableWebSocket = false,
+}: AppProps) {
+  const [connection, setConnection] = useState<BackendConnection | null>(
+    initialConnection ?? null,
+  );
+  const [wsStatus, setWsStatus] = useState<EventStreamStatus>("disconnected");
+  const [workspace, setWorkspace] = useState<WorkspaceResponse | null>(null);
+  const [channels, setChannels] = useState<ChannelSummary[]>([]);
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<MessageResponse[]>([]);
+  const [tasks, setTasks] = useState<TaskResponse[]>([]);
+  const [approvals, setApprovals] = useState<ApprovalResponse[]>([]);
+  const [artifacts, setArtifacts] = useState<ChannelArtifactItem[]>([]);
+  const [selectedArtifact, setSelectedArtifact] = useState<SelectedArtifactState | null>(null);
+  const [loadingArtifact, setLoadingArtifact] = useState(false);
+  const [submittingRequest, setSubmittingRequest] = useState(false);
+  const [checkingModels, setCheckingModels] = useState(false);
+  const [banner, setBanner] = useState<BannerState | null>(null);
+
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const refreshTimerRef = useRef<number | null>(null);
+  const selectedChannelRef = useRef<string | null>(null);
+  selectedChannelRef.current = selectedChannelId;
+
+  useEffect(() => {
+    if (initialConnection) {
+      setConnection(initialConnection);
+      return;
+    }
+    let active = true;
+    void resolveInitialConnection().then((resolved) => {
+      if (active) {
+        setConnection(resolved);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [initialConnection]);
+
+  const client = useMemo(() => {
+    if (!connection || !connection.token.trim()) {
+      return null;
+    }
+    return clientFactory(connection.baseUrl, connection.token);
+  }, [connection, clientFactory]);
+
+  const loadChannelDetails = useCallback(
+    async (activeClient: NoirchClient, channelId: string) => {
+      const [transcriptRes, tasksRes, approvalsRes] = await Promise.all([
+        activeClient.getTranscript(channelId),
+        activeClient.listTasks(channelId),
+        activeClient.listPendingApprovals(channelId),
+      ]);
+
+      if (selectedChannelRef.current !== channelId) {
+        return;
+      }
+
+      setMessages(transcriptRes);
+      setTasks(tasksRes);
+      setApprovals(approvalsRes);
+
+      const artifactLists = await Promise.all(
+        tasksRes.map(async (task) => {
+          try {
+            const list = await activeClient.listArtifacts(task.id);
+            return list.map((item) => ({ ...item, taskId: task.id }));
+          } catch {
+            return [] as ChannelArtifactItem[];
+          }
+        }),
+      );
+
+      if (selectedChannelRef.current !== channelId) {
+        return;
+      }
+
+      setArtifacts(artifactLists.flat());
+    },
+    [],
+  );
+
+  const refreshAll = useCallback(
+    async (activeClient: NoirchClient, preferredChannelId?: string | null) => {
+      try {
+        const [wsRes, channelsRes] = await Promise.all([
+          activeClient.getWorkspace(),
+          activeClient.listChannels(),
+        ]);
+        setWorkspace(wsRes);
+        setChannels(channelsRes);
+
+        const targetChannel =
+          preferredChannelId !== undefined
+            ? preferredChannelId
+            : selectedChannelRef.current &&
+                channelsRes.some((c) => c.id === selectedChannelRef.current)
+              ? selectedChannelRef.current
+              : (channelsRes[0]?.id ?? null);
+
+        if (targetChannel !== selectedChannelRef.current) {
+          setSelectedChannelId(targetChannel);
+          selectedChannelRef.current = targetChannel;
+          setSelectedArtifact(null);
+        }
+
+        if (targetChannel) {
+          await loadChannelDetails(activeClient, targetChannel);
+        } else {
+          setMessages([]);
+          setTasks([]);
+          setApprovals([]);
+          setArtifacts([]);
+          setSelectedArtifact(null);
+        }
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to communicate with noirch serve.",
+        });
+      }
+    },
+    [loadChannelDetails],
+  );
+
+  useEffect(() => {
+    if (!client) {
+      setWorkspace(null);
+      setChannels([]);
+      setSelectedChannelId(null);
+      setMessages([]);
+      setTasks([]);
+      setApprovals([]);
+      setArtifacts([]);
+      setSelectedArtifact(null);
+      return;
+    }
+    setBanner(null);
+    void refreshAll(client);
+  }, [client, refreshAll]);
+
+  useEffect(() => {
+    if (!client || !connection || disableWebSocket) {
+      setWsStatus("disconnected");
+      return;
+    }
+    const stream = new EventStreamClient({
+      baseUrl: connection.baseUrl,
+      token: connection.token,
+      onStatusChange: setWsStatus,
+      onEvent: () => {
+        if (refreshTimerRef.current !== null) {
+          return;
+        }
+        refreshTimerRef.current = window.setTimeout(() => {
+          refreshTimerRef.current = null;
+          void refreshAll(client);
+        }, 120);
+      },
+    });
+    stream.start();
+
+    return () => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      stream.stop();
+    };
+  }, [client, connection, disableWebSocket, refreshAll]);
+
+  const handleSelectChannel = useCallback(
+    (channelId: string) => {
+      setSelectedChannelId(channelId);
+      selectedChannelRef.current = channelId;
+      setSelectedArtifact(null);
+      if (client) {
+        void loadChannelDetails(client, channelId).catch((err: unknown) => {
+          setBanner({
+            tone: "error",
+            text: err instanceof Error ? err.message : "Failed to load channel transcript.",
+          });
+        });
+      }
+    },
+    [client, loadChannelDetails],
+  );
+
+  const handleNewRun = useCallback(() => {
+    composerRef.current?.focus();
+  }, []);
+
+  const handleConnectManual = useCallback((baseUrl: string, token: string) => {
+    setConnection({
+      baseUrl: normalizeBaseUrl(baseUrl),
+      token: token.trim(),
+      source: "manual",
+    });
+  }, []);
+
+  const handleCheckModels = useCallback(async () => {
+    if (!client) {
+      return;
+    }
+    setCheckingModels(true);
+    try {
+      const result = await client.checkModels();
+      if (result.ok) {
+        setBanner({ tone: "success", text: "All workspace models are available." });
+      } else if (result.missing_models.length > 0) {
+        setBanner({
+          tone: "amber",
+          text: `Missing models: ${result.missing_models.join(", ")}`,
+        });
+      } else {
+        setBanner({
+          tone: "error",
+          text: result.error ?? "Model catalog validation failed.",
+        });
+      }
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Model check failed.",
+      });
+    } finally {
+      setCheckingModels(false);
+    }
+  }, [client]);
+
+  const handleSubmitRequest = useCallback(
+    async (requestText: string) => {
+      if (!client) {
+        setBanner({ tone: "amber", text: "Connect to noirch serve before sending a request." });
+        throw new Error("Not connected");
+      }
+      setSubmittingRequest(true);
+      setBanner(null);
+      try {
+        const created = await client.createTask(requestText);
+        await refreshAll(client, created.channel_id);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Failed to start task.";
+        setBanner({ tone: "error", text: message });
+        throw err;
+      } finally {
+        setSubmittingRequest(false);
+      }
+    },
+    [client, refreshAll],
+  );
+
+  const handleRespondApproval = useCallback(
+    async (approvalId: string, payload: RespondApprovalRequest) => {
+      if (!client) {
+        return;
+      }
+      await client.respondApproval(approvalId, payload);
+      await refreshAll(client);
+    },
+    [client, refreshAll],
+  );
+
+  const handleResumeTask = useCallback(
+    async (taskId: string) => {
+      if (!client) {
+        return;
+      }
+      try {
+        await client.resumeTask(taskId);
+        await refreshAll(client);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to resume task.",
+        });
+      }
+    },
+    [client, refreshAll],
+  );
+
+  const handleCancelTask = useCallback(
+    async (taskId: string) => {
+      if (!client) {
+        return;
+      }
+      try {
+        await client.cancelTask(taskId);
+        await refreshAll(client);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to cancel task.",
+        });
+      }
+    },
+    [client, refreshAll],
+  );
+
+  const handleOpenArtifact = useCallback(
+    async (taskId: string, filename: string) => {
+      if (!client) {
+        return;
+      }
+      setLoadingArtifact(true);
+      try {
+        const artifact = await client.readArtifact(taskId, filename);
+        setSelectedArtifact({ taskId, artifact });
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to read artifact.",
+        });
+      } finally {
+        setLoadingArtifact(false);
+      }
+    },
+    [client],
+  );
+
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === selectedChannelId) ?? null,
+    [channels, selectedChannelId],
+  );
+
   return (
-    <main>
-      <h1>Noirch Workbench</h1>
-    </main>
+    <div className="app-shell">
+      <ConnectionBar
+        workspace={workspace}
+        connection={connection}
+        wsStatus={wsStatus}
+        checkingModels={checkingModels}
+        onCheckModels={() => void handleCheckModels()}
+        onConnectManual={handleConnectManual}
+      />
+
+      <div className="workbench-grid">
+        <Sidebar
+          workspace={workspace}
+          channels={channels}
+          selectedChannelId={selectedChannelId}
+          onSelectChannel={handleSelectChannel}
+          onNewRun={handleNewRun}
+        />
+
+        <main className="center-pane">
+          <div className="center-header">
+            <div className="center-header-title">
+              {activeChannel ? (
+                <>
+                  <span>Channel</span>
+                  <code>{activeChannel.id}</code>
+                  <StatusBadge status={activeChannel.root_status ?? activeChannel.status} />
+                </>
+              ) : (
+                <span>No channel selected</span>
+              )}
+            </div>
+            {approvals.length > 0 && (
+              <span className="pending-pill">{approvals.length} awaiting approval</span>
+            )}
+          </div>
+
+          {banner && (
+            <div className={`banner banner--${banner.tone}`} role="alert">
+              <span>{banner.text}</span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setBanner(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          <TranscriptView
+            messages={messages}
+            approvals={approvals}
+            hasChannel={Boolean(activeChannel)}
+            onRespondApproval={handleRespondApproval}
+          />
+
+          <Composer
+            agents={workspace?.agents ?? []}
+            disabled={!client}
+            submitting={submittingRequest}
+            textareaRef={composerRef}
+            onSubmit={handleSubmitRequest}
+          />
+        </main>
+
+        <InspectorPanel
+          workspace={workspace}
+          tasks={tasks}
+          artifacts={artifacts}
+          selectedArtifact={selectedArtifact}
+          loadingArtifact={loadingArtifact}
+          onResumeTask={handleResumeTask}
+          onCancelTask={handleCancelTask}
+          onOpenArtifact={handleOpenArtifact}
+        />
+      </div>
+    </div>
   );
 }
