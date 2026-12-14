@@ -66,6 +66,35 @@ uv run noirch transcript examples/demo-workspace <channel-id>
 uv run noirch cancel examples/demo-workspace <task-id>
 ```
 
+## Desktop Workbench (v1.1)
+
+Noirch ships with a React + TypeScript desktop workbench (`desktop/`) wrapped in a native **Tauri 2 / Rust** Windows shell (`desktop/src-tauri/`). The shell spawns `noirch serve` on a free loopback port (`127.0.0.1`) with an ephemeral per-boot `NOIRCH_SERVER_TOKEN` (never written to disk) and shuts it down cleanly on window exit.
+
+### Local Dev (Browser + `noirch serve`)
+
+```powershell
+# Terminal 1 — authenticated local control plane
+uv run noirch serve examples/demo-workspace --host 127.0.0.1 --port 8765
+
+# Terminal 2 — Vite React UI (http://127.0.0.1:5173)
+npm --prefix desktop run dev
+```
+
+### Native Desktop Dev & Build (Tauri 2 / Rust)
+
+Requires **Rust** (`stable-x86_64-pc-windows-msvc`), **Visual Studio C++ Build Tools (MSVC)**, and **WebView2** on Windows.
+
+```powershell
+# Run desktop workbench in dev mode
+npm --prefix desktop run tauri:dev
+
+# Build standalone Windows executable without installer bundling
+npm --prefix desktop run tauri:build -- --no-bundle
+# Output: desktop/src-tauri/target/release/noirch.exe
+```
+
+When launching `noirch.exe` outside the repository root, point it to a workspace folder via `NOIRCH_WORKSPACE` (or `--workspace <path>`). Optionally override the Python CLI path via `NOIRCH_BIN`.
+
 ## Development Checks
 
 ```bash
@@ -73,11 +102,15 @@ uv run ruff check .
 uv run ruff format --check .
 uv run basedpyright
 uv run pytest
+npm --prefix desktop run typecheck
+npm --prefix desktop run test
+npm --prefix desktop run build
+cargo test --manifest-path desktop/src-tauri/Cargo.toml
 ```
 
 ## Architecture & Roadmap
 
-See [`docs/mvp-design.md`](docs/mvp-design.md) for the full v1.0 specification and planned v1.1 extensions (authenticated local HTTP/WebSocket control plane, headless CLI adapters, optional git worktree isolation, and remote bridges).
+See [`docs/mvp-design.md`](docs/mvp-design.md) for the full v1.0 specification and [`docs/v1.1-desktop-design.md`](docs/v1.1-desktop-design.md) for the v1.1 desktop workbench architecture and security contract. Planned v1.2+ extensions include 2D/3D agent visualization, headless CLI adapters, optional git worktree isolation, and remote bridges.
 
 ## License
 
