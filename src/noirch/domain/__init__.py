@@ -4,6 +4,7 @@ This package must contain zero I/O (no filesystem, network, SQLite, or
 ambient clock/randomness calls).
 """
 
+from noirch.domain.guards import LimitCheckResult, check_limits
 from noirch.domain.models import (
     AgentAction,
     AgentSpec,
@@ -27,14 +28,23 @@ from noirch.domain.output import (
     ArtifactOutput,
     parse_agent_output,
 )
+from noirch.domain.policy import ApprovalGateDecision, evaluate_approval_gate
+from noirch.domain.routing import (
+    AgentRouteDecision,
+    HumanRouteResult,
+    route_agent_action,
+    route_human_message,
+)
 
 __all__ = [
     "AgentAction",
     "AgentOutput",
     "AgentOutputError",
+    "AgentRouteDecision",
     "AgentSpec",
     "Approval",
     "ApprovalActionKind",
+    "ApprovalGateDecision",
     "ApprovalStatus",
     "ArtifactOutput",
     "ArtifactProposal",
@@ -43,9 +53,15 @@ __all__ = [
     "ChannelStatus",
     "ContextPacket",
     "EventRecord",
+    "HumanRouteResult",
+    "LimitCheckResult",
     "Message",
     "Task",
     "TaskStatus",
     "WorkspaceLimits",
+    "check_limits",
+    "evaluate_approval_gate",
     "parse_agent_output",
+    "route_agent_action",
+    "route_human_message",
 ]
