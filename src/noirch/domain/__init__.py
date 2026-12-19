@@ -28,6 +28,7 @@ from noirch.domain.output import (
     ArtifactOutput,
     parse_agent_output,
 )
+from noirch.domain.packets import build_context_packet, format_author_label
 from noirch.domain.policy import ApprovalGateDecision, evaluate_approval_gate
 from noirch.domain.routing import (
     AgentRouteDecision,
@@ -59,8 +60,10 @@ __all__ = [
     "Task",
     "TaskStatus",
     "WorkspaceLimits",
+    "build_context_packet",
     "check_limits",
     "evaluate_approval_gate",
+    "format_author_label",
     "parse_agent_output",
     "route_agent_action",
     "route_human_message",
