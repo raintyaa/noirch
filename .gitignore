@@ -1,0 +1,42 @@
+# Local-only context and agent tooling (never publish to public repo)
+CONTEXT.md
+.agents/
+/mvp_design.md
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Caches & test artifacts
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Local SQLite databases & generated workspace outputs
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.noirch/
+outputs/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
