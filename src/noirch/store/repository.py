@@ -687,6 +687,104 @@ class StateRepository:
 
             return cancelled_ids
 
+    def reconcile_interrupted_state(
+        self,
+        *,
+        now: str,
+    ) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+        """Atomically reconcile interrupted runs and orphaned approvals on startup.
+
+        Returns `(paused_task_ids, pending_approval_ids, closed_orphan_approval_ids)`.
+        """
+        with immediate_transaction(self._conn) as cursor:
+            running_rows = cursor.execute(
+                """
+                SELECT id, channel_id FROM tasks
+                WHERE status = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (TaskStatus.RUNNING.value,),
+            ).fetchall()
+
+            paused_ids: list[str] = []
+            for row in running_rows:
+                t_id = str(row["id"])
+                cursor.execute(
+                    """
+                    UPDATE tasks
+                    SET status = ?, last_error = ?, updated_at = ?
+                    WHERE id = ? AND status = ?
+                    """,
+                    (
+                        TaskStatus.PAUSED.value,
+                        "interrupted",
+                        now,
+                        t_id,
+                        TaskStatus.RUNNING.value,
+                    ),
+                )
+                if cursor.rowcount == 1:
+                    _insert_event(
+                        cursor,
+                        channel_id=str(row["channel_id"]),
+                        task_id=t_id,
+                        event_type="task_interrupted",
+                        payload={"reason": "interrupted"},
+                        created_at=now,
+                    )
+                    paused_ids.append(t_id)
+
+            placeholders = ",".join("?" for _ in _TERMINAL_TASK_STATUSES)
+            orphan_rows = cursor.execute(
+                f"""
+                SELECT a.id, a.task_id, t.channel_id
+                FROM approvals a
+                INNER JOIN tasks t ON a.task_id = t.id
+                WHERE a.status = ? AND t.status IN ({placeholders})
+                ORDER BY a.created_at ASC, a.rowid ASC
+                """,
+                (ApprovalStatus.PENDING.value, *_TERMINAL_TASK_STATUSES),
+            ).fetchall()
+
+            closed_orphan_ids: list[str] = []
+            for o_row in orphan_rows:
+                apr_id = str(o_row["id"])
+                cursor.execute(
+                    """
+                    UPDATE approvals
+                    SET status = ?, resolved_at = ?
+                    WHERE id = ? AND status = ?
+                    """,
+                    (
+                        ApprovalStatus.CANCELLED.value,
+                        now,
+                        apr_id,
+                        ApprovalStatus.PENDING.value,
+                    ),
+                )
+                if cursor.rowcount == 1:
+                    _insert_event(
+                        cursor,
+                        channel_id=str(o_row["channel_id"]),
+                        task_id=str(o_row["task_id"]),
+                        event_type="approval_orphan_closed",
+                        payload={"approval_id": apr_id},
+                        created_at=now,
+                    )
+                    closed_orphan_ids.append(apr_id)
+
+            live_pending_rows = cursor.execute(
+                """
+                SELECT id FROM approvals
+                WHERE status = ?
+                ORDER BY created_at ASC, rowid ASC
+                """,
+                (ApprovalStatus.PENDING.value,),
+            ).fetchall()
+            pending_ids = tuple(str(r["id"]) for r in live_pending_rows)
+
+            return tuple(paused_ids), pending_ids, tuple(closed_orphan_ids)
+
     def get_channel(self, channel_id: str) -> Channel | None:
         row = self._conn.execute(
             "SELECT * FROM channels WHERE id = ?",
