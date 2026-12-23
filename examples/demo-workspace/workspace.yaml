@@ -1,0 +1,25 @@
+version: 1
+name: demo-workspace
+lead_agent: strategist
+
+approval_on:
+  - finalize
+
+limits:
+  max_turns_per_task: 8
+  max_hops_per_request: 4
+  packet_char_budget: 60000
+  turn_timeout_seconds: 120
+
+agents:
+  - id: strategist
+    name: Strategist
+    role: Designs plans and coordinates final deliverables
+    prompt_file: agents/strategist.md
+    model: ag/gemini-4-argon-high
+
+  - id: critic
+    name: Critic
+    role: Reviews drafts, identifies gaps, and proposes concrete revisions
+    prompt_file: agents/critic.md
+    model: ag/claude-sonnet-5-5
