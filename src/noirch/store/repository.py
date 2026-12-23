@@ -792,6 +792,31 @@ class StateRepository:
         ).fetchone()
         return _row_to_channel(row) if row is not None else None
 
+    def list_channels(self) -> list[Channel]:
+        rows = self._conn.execute(
+            "SELECT * FROM channels ORDER BY created_at ASC, rowid ASC",
+        ).fetchall()
+        return [_row_to_channel(r) for r in rows]
+
+    def find_root_task_id(self, task_id: str) -> str:
+        """Walk `parent_task_id` pointers upward and return the root task ID."""
+        current_id = task_id
+        seen: set[str] = set()
+        while True:
+            if current_id in seen:
+                raise RuntimeError(f"Cycle detected in task tree involving '{current_id}'.")
+            seen.add(current_id)
+            row = self._conn.execute(
+                "SELECT parent_task_id FROM tasks WHERE id = ?",
+                (current_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(f"Task '{current_id}' not found.")
+            parent = row["parent_task_id"]
+            if parent is None:
+                return current_id
+            current_id = str(parent)
+
     def get_task(self, task_id: str) -> Task | None:
         row = self._conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         return _row_to_task(row) if row is not None else None
@@ -816,6 +841,17 @@ class StateRepository:
             (approval_id,),
         ).fetchone()
         return _row_to_approval(row) if row is not None else None
+
+    def list_approvals_for_task(self, task_id: str) -> list[Approval]:
+        rows = self._conn.execute(
+            """
+            SELECT * FROM approvals
+            WHERE task_id = ?
+            ORDER BY created_at ASC, rowid ASC
+            """,
+            (task_id,),
+        ).fetchall()
+        return [_row_to_approval(r) for r in rows]
 
     def list_pending_approvals(self, channel_id: str | None = None) -> list[Approval]:
         if channel_id is not None:
