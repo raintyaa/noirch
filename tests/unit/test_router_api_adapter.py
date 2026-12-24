@@ -42,6 +42,7 @@ async def test_run_turn_success_parses_content_usage_and_headers() -> None:
         assert request.url.path == "/v1/chat/completions"
         seen_auth.append(request.headers.get("Authorization"))
         body = json.loads(request.content.decode("utf-8"))
+        assert body["stream"] is False
         seen_models.append(body["model"])
         return httpx.Response(
             200,

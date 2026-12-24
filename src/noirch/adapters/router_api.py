@@ -187,6 +187,7 @@ class RouterAPIAdapter:
         url = f"{self._config.router_base_url}/chat/completions"
         request_body: dict[str, object] = {
             "model": packet.model,
+            "stream": False,
             "messages": [
                 {"role": "system", "content": packet.system_prompt},
                 {"role": "user", "content": packet.user_prompt},
