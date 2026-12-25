@@ -16,7 +16,7 @@ agents:
     name: Strategist
     role: Designs plans and coordinates final deliverables
     prompt_file: agents/strategist.md
-    model: ag/gemini-4-argon-high
+    model: ag/gemini-4-neon-high
 
   - id: critic
     name: Critic

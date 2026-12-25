@@ -40,7 +40,7 @@ def test_e2e_demo_workspace_check_collab_revision_and_approve(tmp_path: Path) ->
             ["check", str(ws)],
             environ={},
             adapter_factory=lambda _h, _w: FakeWorkerAdapter(
-                available_models={"ag/gemini-4-argon-high", "ag/claude-sonnet-5-5"}
+                available_models={"ag/gemini-4-neon-high", "ag/claude-sonnet-5-5"}
             ),
             stdout=check_ok_out,
             stderr=io.StringIO(),
@@ -56,7 +56,7 @@ def test_e2e_demo_workspace_check_collab_revision_and_approve(tmp_path: Path) ->
             ["check", str(ws)],
             environ={},
             adapter_factory=lambda _h, _w: FakeWorkerAdapter(
-                available_models={"ag/gemini-4-argon-high"}
+                available_models={"ag/gemini-4-neon-high"}
             ),
             stdout=io.StringIO(),
             stderr=check_err,
@@ -102,7 +102,7 @@ def test_e2e_demo_workspace_check_collab_revision_and_approve(tmp_path: Path) ->
                 )
             ],
         },
-        available_models={"ag/gemini-4-argon-high", "ag/claude-sonnet-5-5"},
+        available_models={"ag/gemini-4-neon-high", "ag/claude-sonnet-5-5"},
     )
     answers = iter(["r", "Add rollback checklist", "a"])
     run_out = io.StringIO()
@@ -188,7 +188,7 @@ def test_e2e_crash_mid_run_resume_without_duplicate_messages(tmp_path: Path) -> 
                 }
             )
         ],
-        available_models={"ag/gemini-4-argon-high", "ag/claude-sonnet-5-5"},
+        available_models={"ag/gemini-4-neon-high", "ag/claude-sonnet-5-5"},
     )
     resume_out = io.StringIO()
     resume_err = io.StringIO()
@@ -257,7 +257,7 @@ def test_e2e_max_turns_limit_reached_escalation_via_cli(tmp_path: Path) -> None:
                 json.dumps({"reply": "Reviewed cleanly.", "action": "reply"}),
             ],
         },
-        available_models={"ag/gemini-4-argon-high", "ag/claude-sonnet-5-5"},
+        available_models={"ag/gemini-4-neon-high", "ag/claude-sonnet-5-5"},
     )
     answers = iter(["e", "a"])
     out = io.StringIO()
