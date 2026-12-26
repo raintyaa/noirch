@@ -182,7 +182,7 @@ agents:
     name: Strategist
     role: Designs plans and coordinates deliverables
     prompt_file: agents/strategist.md
-    model: ag/gemini-4-argon-high   # validated against GET /v1/models
+    model: ag/gemini-4-neon-high     # validated against GET /v1/models
   - id: critic
     name: Critic
     role: Reviews drafts, identifies gaps, proposes concrete revisions
