@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,7 +47,7 @@ class ApprovalDecision:
     extra_turns: int = 4
 
 
-type ApprovalHandler = Callable[[Approval, Task], ApprovalDecision]
+type ApprovalHandler = Callable[[Approval, Task], ApprovalDecision | Awaitable[ApprovalDecision]]
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,7 @@ class OrchestrationLoop:
         now_fn: Callable[[], str] = _utc_now,
         id_fn: Callable[[], str] = _new_id,
         on_progress: Callable[[str], None] | None = None,
+        on_state_change: Callable[[], None] | None = None,
     ) -> None:
         self._workspace = workspace
         self._repo = repo
@@ -137,19 +139,23 @@ class OrchestrationLoop:
         self._now_fn = now_fn
         self._id_fn = id_fn
         self._on_progress = on_progress
+        self._on_state_change = on_state_change
 
     def _emit(self, text: str) -> None:
         if self._on_progress is not None:
             self._on_progress(text)
 
-    async def start_request(
+    def _notify(self) -> None:
+        if self._on_state_change is not None:
+            self._on_state_change()
+
+    def create_request(
         self,
         request_text: str,
         *,
         command_id: str | None = None,
-        cancel_event: asyncio.Event | None = None,
-    ) -> RunOutcome:
-        """Create a new channel and root task for a human request and run it."""
+    ) -> tuple[Channel, Task]:
+        """Reconcile interrupted state and create a channel + root task."""
         now = self._now_fn()
         reconcile_on_startup(self._repo, now=now)
 
@@ -179,8 +185,30 @@ class OrchestrationLoop:
             f"Started channel {channel.id} / task {root_task.id} "
             f"routed to '{root_task.owner_agent_id}' ({route.reason})."
         )
+        self._notify()
+        return channel, root_task
+
+    async def run_channel(
+        self,
+        channel_id: str,
+        root_task_id: str,
+        *,
+        cancel_event: asyncio.Event | None = None,
+    ) -> RunOutcome:
+        """Drive an existing channel's queued tasks and approval gates to rest."""
         event = cancel_event if cancel_event is not None else asyncio.Event()
-        return await self._run_channel(channel.id, root_task.id, event)
+        return await self._run_channel(channel_id, root_task_id, event)
+
+    async def start_request(
+        self,
+        request_text: str,
+        *,
+        command_id: str | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> RunOutcome:
+        """Create a new channel and root task for a human request and run it."""
+        channel, root_task = self.create_request(request_text, command_id=command_id)
+        return await self.run_channel(channel.id, root_task.id, cancel_event=cancel_event)
 
     async def resume_task(
         self,
@@ -207,9 +235,9 @@ class OrchestrationLoop:
                 now=now,
             )
             self._emit(f"Resumed paused task {task_id}.")
+            self._notify()
 
-        event = cancel_event if cancel_event is not None else asyncio.Event()
-        return await self._run_channel(task.channel_id, root_task_id, event)
+        return await self.run_channel(task.channel_id, root_task_id, cancel_event=cancel_event)
 
     def _effective_limits(self, task: Task) -> WorkspaceLimits:
         base = self._workspace.limits
@@ -261,15 +289,19 @@ class OrchestrationLoop:
                         next_task_status=TaskStatus.CANCELLED,
                         now=self._now_fn(),
                     )
+                    self._notify()
                     continue
-                self._handle_approval(approval, task, root_task_id, written_artifacts)
+                await self._handle_approval(approval, task, root_task_id, written_artifacts)
+                self._notify()
                 continue
 
             claimed = self._repo.claim_next_queued_task(channel_id, now=self._now_fn())
             if claimed is None:
                 break
 
+            self._notify()
             await self._execute_claimed_task(channel, claimed, root_task_id, cancel_event)
+            self._notify()
 
         root_after = self._repo.get_task(root_task_id)
         if root_after is None:
@@ -576,14 +608,18 @@ class OrchestrationLoop:
                 now=now,
             )
 
-    def _handle_approval(
+    async def _handle_approval(
         self,
         approval: Approval,
         task: Task,
         root_task_id: str,
         written_artifacts: list[Path],
     ) -> None:
-        decision = self._approval_handler(approval, task)
+        raw_decision = self._approval_handler(approval, task)
+        if inspect.isawaitable(raw_decision):
+            decision = await raw_decision
+        else:
+            decision = raw_decision
         now = self._now_fn()
 
         if decision.choice == "cancel":

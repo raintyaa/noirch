@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from pathlib import Path
@@ -353,5 +354,59 @@ async def test_usage_limit_429_pauses_and_resume_completes(tmp_path: Path) -> No
         resumed = await loop.resume_task(paused.root_task_id)
         assert resumed.status is TaskStatus.COMPLETED
         assert resumed.last_error is None
+    finally:
+        conn.close()
+
+
+@pytest.mark.asyncio
+async def test_async_approval_handler_split_create_and_state_change_callback(
+    tmp_path: Path,
+) -> None:
+    ws = _workspace(tmp_path)
+    conn, repo = _open_repo(ws)
+    try:
+        adapter = FakeWorkerAdapter(
+            responses=[
+                json.dumps(
+                    {
+                        "reply": "Ready for async approval.",
+                        "action": "final",
+                        "artifacts": [{"name": "async.md", "content": "# Async OK\n"}],
+                    }
+                )
+            ]
+        )
+        gate_entered = asyncio.Event()
+        decision_future: asyncio.Future[ApprovalDecision] = (
+            asyncio.get_running_loop().create_future()
+        )
+        change_count = 0
+
+        async def async_handler(_approval: Approval, _task: Task) -> ApprovalDecision:
+            gate_entered.set()
+            return await decision_future
+
+        def on_change() -> None:
+            nonlocal change_count
+            change_count += 1
+
+        loop = OrchestrationLoop(
+            workspace=ws,
+            repo=repo,
+            adapter=adapter,
+            approval_handler=async_handler,
+            on_state_change=on_change,
+        )
+        channel, root_task = loop.create_request("Run async gate")
+        runner = asyncio.create_task(loop.run_channel(channel.id, root_task.id))
+        await asyncio.wait_for(gate_entered.wait(), timeout=2.0)
+        assert not runner.done()
+        assert change_count >= 2
+
+        decision_future.set_result(ApprovalDecision(choice="approve"))
+        outcome = await asyncio.wait_for(runner, timeout=2.0)
+        assert outcome.status is TaskStatus.COMPLETED
+        assert len(outcome.written_artifacts) == 1
+        assert outcome.written_artifacts[0].read_text(encoding="utf-8") == "# Async OK\n"
     finally:
         conn.close()
