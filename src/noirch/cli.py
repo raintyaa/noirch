@@ -10,6 +10,8 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TextIO, cast
 
+from fastapi import FastAPI
+
 from noirch import __version__
 from noirch.adapters.base import WorkerAdapter
 from noirch.adapters.router_api import RouterAPIAdapter, RouterCatalogError
@@ -17,12 +19,26 @@ from noirch.config import ConfigError, HostConfig, load_host_config
 from noirch.domain.models import Approval, ApprovalActionKind, Task, TaskStatus
 from noirch.domain.packets import format_author_label
 from noirch.runtime.loop import ApprovalDecision, ApprovalHandler, OrchestrationLoop, RunOutcome
+from noirch.server.app import create_app
+from noirch.server.security import ServerConfig, build_server_config
 from noirch.store.db import initialize_database, open_database
 from noirch.store.repository import StateRepository
 from noirch.workspace.loader import WorkspaceConfig, WorkspaceLoadError, load_workspace
 
 type AdapterFactory = Callable[[HostConfig, WorkspaceConfig], WorkerAdapter]
 type InputFn = Callable[[str], str]
+type ServeRunner = Callable[[FastAPI, ServerConfig], None]
+
+
+def _default_serve_runner(app: FastAPI, server_config: ServerConfig) -> None:
+    import uvicorn
+
+    uvicorn.run(
+        app,
+        host=server_config.host,
+        port=server_config.port,
+        log_level="warning",
+    )
 
 
 def _default_adapter_factory(host_config: HostConfig, workspace: WorkspaceConfig) -> WorkerAdapter:
@@ -187,6 +203,28 @@ def build_parser() -> argparse.ArgumentParser:
     cancel_p.add_argument("workspace", help="Path to workspace directory.")
     cancel_p.add_argument("task_id", help="Root or branch task ID to cancel.")
 
+    serve_p = subparsers.add_parser(
+        "serve",
+        help="Run the authenticated loopback-only local control plane.",
+    )
+    serve_p.add_argument("workspace", help="Path to workspace directory.")
+    serve_p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Loopback host to bind (127.0.0.1 or localhost).",
+    )
+    serve_p.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="TCP port to bind (default: 8765).",
+    )
+    serve_p.add_argument(
+        "--skip-model-check",
+        action="store_true",
+        help="Skip validating model IDs against the router /models endpoint.",
+    )
+
     return parser
 
 
@@ -234,6 +272,7 @@ def main(
     environ: Mapping[str, str] | None = None,
     adapter_factory: AdapterFactory | None = None,
     approval_handler: ApprovalHandler | None = None,
+    serve_runner: ServeRunner | None = None,
     input_fn: InputFn = input,
     stdout: TextIO | None = None,
     stderr: TextIO | None = None,
@@ -265,6 +304,40 @@ def main(
             f"OK: workspace '{workspace.name}' ({len(workspace.agents)} agents, "
             f"lead={workspace.lead_agent_id}, models={model_note}).\n"
         )
+        return 0
+
+    if command == "serve":
+        try:
+            server_config = build_server_config(
+                host=str(args.host),
+                port=int(args.port),
+                environ=environ,
+            )
+        except ValueError as exc:
+            err.write(f"Server config error: {exc}\n")
+            return 1
+
+        prepared = _prepare_runtime(
+            str(args.workspace),
+            skip_model_check=bool(args.skip_model_check),
+            environ=environ,
+            adapter_factory=factory,
+            err=err,
+        )
+        if prepared is None:
+            return 1
+        workspace, adapter = prepared
+        app = create_app(
+            workspace=workspace,
+            server_config=server_config,
+            adapter=adapter,
+        )
+        out.write(f"NOIRCH_READY url=http://{server_config.host}:{server_config.port}\n")
+        if not server_config.token_from_env:
+            out.write(f"NOIRCH_TOKEN={server_config.token}\n")
+        out.flush()
+        runner = serve_runner if serve_runner is not None else _default_serve_runner
+        runner(app, server_config)
         return 0
 
     if command in {"run", "resume"}:
