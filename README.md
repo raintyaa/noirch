@@ -41,6 +41,12 @@ NOIRCH_ROUTER_BASE_URL=http://127.0.0.1:20128/v1
 NOIRCH_ROUTER_API_KEY=
 ```
 
+On Windows PowerShell, persist the host API key in your user environment without writing it into any workspace file:
+
+```powershell
+[Environment]::SetEnvironmentVariable("NOIRCH_ROUTER_API_KEY", "<your-router-api-key>", "User")
+```
+
 ### CLI Usage
 
 ```bash
