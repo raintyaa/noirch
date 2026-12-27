@@ -1,0 +1,400 @@
+"""Single-process async orchestration service backing the FastAPI control plane."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+from contextlib import suppress
+from datetime import UTC, datetime
+from typing import cast
+
+from noirch.adapters.base import WorkerAdapter
+from noirch.adapters.router_api import RouterCatalogError
+from noirch.domain.models import (
+    Approval,
+    ApprovalStatus,
+    Channel,
+    EventRecord,
+    Task,
+)
+from noirch.domain.packets import format_author_label
+from noirch.runtime.loop import ApprovalDecision, OrchestrationLoop, RunOutcome
+from noirch.runtime.recovery import reconcile_on_startup
+from noirch.server.schemas import (
+    AgentSummary,
+    ApprovalResponse,
+    ArtifactContentResponse,
+    ArtifactSummary,
+    ChannelSummary,
+    MessageResponse,
+    ModelCheckResponse,
+    TaskResponse,
+    WorkspaceResponse,
+)
+from noirch.store.db import initialize_database, open_database
+from noirch.store.repository import StateRepository
+from noirch.workspace.isolation import task_output_dir, validate_artifact_filename
+from noirch.workspace.loader import WorkspaceConfig
+
+
+def _parse_json_object(raw: str) -> dict[str, object]:
+    try:
+        parsed: object = json.loads(raw)
+    except ValueError:
+        return {}
+    if isinstance(parsed, dict):
+        return cast(dict[str, object], parsed)
+    return {}
+
+
+def _task_to_response(task: Task) -> TaskResponse:
+    return TaskResponse(
+        id=task.id,
+        channel_id=task.channel_id,
+        parent_task_id=task.parent_task_id,
+        owner_agent_id=task.owner_agent_id,
+        status=task.status.value,
+        turn_count=task.turn_count,
+        hop_count=task.hop_count,
+        attempts=task.attempts,
+        last_error=task.last_error,
+        created_at=task.created_at,
+        updated_at=task.updated_at,
+    )
+
+
+def _approval_to_response(approval: Approval) -> ApprovalResponse:
+    return ApprovalResponse(
+        id=approval.id,
+        task_id=approval.task_id,
+        agent_id=approval.agent_id,
+        action_kind=approval.action_kind.value,
+        summary=approval.summary,
+        payload=_parse_json_object(approval.payload_json),
+        status=approval.status.value,
+        feedback=approval.feedback,
+        created_at=approval.created_at,
+        resolved_at=approval.resolved_at,
+    )
+
+
+def _event_to_envelope(event: EventRecord) -> dict[str, object]:
+    return {
+        "seq": event.seq,
+        "event_id": event.event_id,
+        "type": event.type,
+        "channel_id": event.channel_id,
+        "task_id": event.task_id,
+        "timestamp": event.created_at,
+        "payload": _parse_json_object(event.payload_json),
+    }
+
+
+class OrchestratorService:
+    """Owns SQLite connection, background channel runners, approvals, and WS wakeups."""
+
+    def __init__(self, *, workspace: WorkspaceConfig, adapter: WorkerAdapter) -> None:
+        self._workspace = workspace
+        self._adapter = adapter
+        self._conn: sqlite3.Connection | None = None
+        self._repo: StateRepository | None = None
+        self._runners: dict[str, asyncio.Task[RunOutcome]] = {}
+        self._cancel_events: dict[str, asyncio.Event] = {}
+        self._approval_futures: dict[str, asyncio.Future[ApprovalDecision]] = {}
+        self._approval_channels: dict[str, str] = {}
+        self._presubmitted_decisions: dict[str, ApprovalDecision] = {}
+        self._subscribers: set[asyncio.Event] = set()
+        self._agent_names = {agent.id: agent.name for agent in workspace.agents}
+
+    @property
+    def workspace(self) -> WorkspaceConfig:
+        return self._workspace
+
+    def _require_repo(self) -> StateRepository:
+        if self._repo is None:
+            raise RuntimeError("OrchestratorService is not started.")
+        return self._repo
+
+    def start(self) -> None:
+        """Open SQLite WAL database, run migrations, and reconcile interrupted state."""
+        if self._conn is not None:
+            return
+        conn = open_database(self._workspace.db_path())
+        initialize_database(conn)
+        repo = StateRepository(conn)
+        reconcile_on_startup(repo)
+        self._conn = conn
+        self._repo = repo
+
+    async def close(self) -> None:
+        """Cancel active runners cleanly and close the SQLite connection."""
+        for event in self._cancel_events.values():
+            event.set()
+        for future in list(self._approval_futures.values()):
+            if not future.done():
+                future.set_result(ApprovalDecision(choice="cancel"))
+        tasks = list(self._runners.values())
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
+        self._runners.clear()
+        self._cancel_events.clear()
+        self._approval_futures.clear()
+        self._approval_channels.clear()
+        self._presubmitted_decisions.clear()
+        self.notify_events()
+
+        if self._conn is not None:
+            self._conn.close()
+            self._conn = None
+            self._repo = None
+
+    def notify_events(self) -> None:
+        for event in list(self._subscribers):
+            event.set()
+
+    def subscribe_events(self) -> asyncio.Event:
+        event = asyncio.Event()
+        self._subscribers.add(event)
+        return event
+
+    def unsubscribe_events(self, event: asyncio.Event) -> None:
+        self._subscribers.discard(event)
+
+    def _build_loop(self) -> OrchestrationLoop:
+        repo = self._require_repo()
+        return OrchestrationLoop(
+            workspace=self._workspace,
+            repo=repo,
+            adapter=self._adapter,
+            approval_handler=self._await_approval,
+            on_state_change=self.notify_events,
+        )
+
+    async def _await_approval(self, approval: Approval, task: Task) -> ApprovalDecision:
+        queued = self._presubmitted_decisions.pop(approval.id, None)
+        if queued is not None:
+            return queued
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[ApprovalDecision] = loop.create_future()
+        self._approval_futures[approval.id] = future
+        self._approval_channels[approval.id] = task.channel_id
+        self.notify_events()
+        try:
+            return await future
+        finally:
+            _ = self._approval_futures.pop(approval.id, None)
+            _ = self._approval_channels.pop(approval.id, None)
+
+    def _spawn_runner(
+        self,
+        channel_id: str,
+        root_task_id: str,
+        *,
+        resume_task_id: str | None = None,
+    ) -> None:
+        existing = self._runners.get(channel_id)
+        if existing is not None and not existing.done():
+            return
+        cancel_event = asyncio.Event()
+        self._cancel_events[channel_id] = cancel_event
+        orch = self._build_loop()
+
+        async def _run() -> RunOutcome:
+            try:
+                if resume_task_id is not None:
+                    return await orch.resume_task(resume_task_id, cancel_event=cancel_event)
+                return await orch.run_channel(
+                    channel_id,
+                    root_task_id,
+                    cancel_event=cancel_event,
+                )
+            finally:
+                _ = self._runners.pop(channel_id, None)
+                _ = self._cancel_events.pop(channel_id, None)
+                self.notify_events()
+
+        self._runners[channel_id] = asyncio.create_task(_run())
+
+    def get_workspace_response(self) -> WorkspaceResponse:
+        ws = self._workspace
+        return WorkspaceResponse(
+            name=ws.name,
+            root_dir=str(ws.root_dir),
+            lead_agent_id=ws.lead_agent_id,
+            approval_on=sorted(ws.approval_on),
+            max_turns_per_task=ws.limits.max_turns_per_task,
+            max_hops_per_request=ws.limits.max_hops_per_request,
+            packet_char_budget=ws.limits.packet_char_budget,
+            turn_timeout_seconds=ws.limits.turn_timeout_seconds,
+            agents=[
+                AgentSummary(id=a.id, name=a.name, role=a.role, model=a.model) for a in ws.agents
+            ],
+        )
+
+    async def check_models(self) -> ModelCheckResponse:
+        try:
+            available = await self._adapter.list_models()
+        except RouterCatalogError as exc:
+            return ModelCheckResponse(ok=False, missing_models=[], error=str(exc))
+        if available is None:
+            return ModelCheckResponse(ok=True, missing_models=[], error=None)
+        required = {agent.model for agent in self._workspace.agents}
+        missing = sorted(required - available)
+        return ModelCheckResponse(ok=len(missing) == 0, missing_models=missing, error=None)
+
+    def start_new_task(self, request_text: str) -> tuple[Channel, Task]:
+        orch = self._build_loop()
+        channel, root_task = orch.create_request(request_text)
+        self._spawn_runner(channel.id, root_task.id)
+        return channel, root_task
+
+    def resume_task(self, task_id: str) -> tuple[str, str]:
+        repo = self._require_repo()
+        task = repo.get_task(task_id)
+        if task is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+        root_task_id = repo.find_root_task_id(task_id)
+        self._spawn_runner(task.channel_id, root_task_id, resume_task_id=task_id)
+        return task.channel_id, root_task_id
+
+    def cancel_task(self, task_id: str) -> list[str]:
+        repo = self._require_repo()
+        task = repo.get_task(task_id)
+        if task is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+        root_task_id = repo.find_root_task_id(task_id)
+
+        cancel_event = self._cancel_events.get(task.channel_id)
+        if cancel_event is not None:
+            cancel_event.set()
+        for apr_id, ch_id in list(self._approval_channels.items()):
+            if ch_id == task.channel_id:
+                fut = self._approval_futures.get(apr_id)
+                if fut is not None and not fut.done():
+                    fut.set_result(ApprovalDecision(choice="cancel"))
+
+        cancelled = repo.cancel_task_tree(root_task_id, now=datetime.now(UTC).isoformat())
+        self.notify_events()
+        return cancelled
+
+    def respond_approval(self, approval_id: str, decision: ApprovalDecision) -> None:
+        repo = self._require_repo()
+        approval = repo.get_approval(approval_id)
+        if approval is None:
+            raise KeyError(f"Approval '{approval_id}' not found.")
+        if approval.status is not ApprovalStatus.PENDING:
+            raise ValueError(
+                f"Approval '{approval_id}' is already resolved ({approval.status.value})."
+            )
+
+        future = self._approval_futures.get(approval_id)
+        if future is not None and not future.done():
+            future.set_result(decision)
+            return
+
+        # No live runner is waiting (e.g. after server restart): queue and resume.
+        self._presubmitted_decisions[approval_id] = decision
+        _ = self.resume_task(approval.task_id)
+
+    def list_channels(self) -> list[ChannelSummary]:
+        repo = self._require_repo()
+        summaries: list[ChannelSummary] = []
+        for ch in repo.list_channels():
+            tasks = repo.list_tasks(ch.id)
+            pending = repo.list_pending_approvals(ch.id)
+            root_task = next((t for t in tasks if t.parent_task_id is None), None)
+            summaries.append(
+                ChannelSummary(
+                    id=ch.id,
+                    workspace_name=ch.workspace_name,
+                    lead_agent_id=ch.lead_agent_id,
+                    status=ch.status.value,
+                    created_at=ch.created_at,
+                    task_count=len(tasks),
+                    pending_approvals=len(pending),
+                    root_status=root_task.status.value if root_task is not None else None,
+                )
+            )
+        return summaries
+
+    def list_tasks(self, channel_id: str | None = None) -> list[TaskResponse]:
+        repo = self._require_repo()
+        if channel_id is not None:
+            if repo.get_channel(channel_id) is None:
+                raise KeyError(f"Channel '{channel_id}' not found.")
+            return [_task_to_response(t) for t in repo.list_tasks(channel_id)]
+        results: list[TaskResponse] = []
+        for ch in repo.list_channels():
+            results.extend(_task_to_response(t) for t in repo.list_tasks(ch.id))
+        return results
+
+    def get_transcript(self, channel_id: str) -> list[MessageResponse]:
+        repo = self._require_repo()
+        if repo.get_channel(channel_id) is None:
+            raise KeyError(f"Channel '{channel_id}' not found.")
+        return [
+            MessageResponse(
+                id=msg.id,
+                channel_id=msg.channel_id,
+                task_id=msg.task_id,
+                author_kind=msg.author_kind.value,
+                author_id=msg.author_id,
+                author_label=format_author_label(msg, self._agent_names),
+                content=msg.content,
+                created_at=msg.created_at,
+            )
+            for msg in repo.list_messages(channel_id)
+        ]
+
+    def list_pending_approvals(self, channel_id: str | None = None) -> list[ApprovalResponse]:
+        repo = self._require_repo()
+        return [_approval_to_response(a) for a in repo.list_pending_approvals(channel_id)]
+
+    def list_event_envelopes(
+        self,
+        *,
+        channel_id: str | None = None,
+        after_seq: int = 0,
+    ) -> list[dict[str, object]]:
+        repo = self._require_repo()
+        return [_event_to_envelope(e) for e in repo.list_events(channel_id, after_seq=after_seq)]
+
+    def list_artifacts(self, task_id: str) -> list[ArtifactSummary]:
+        repo = self._require_repo()
+        if repo.get_task(task_id) is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+        out_dir = task_output_dir(self._workspace.root_dir, task_id)
+        if not out_dir.is_dir():
+            return []
+        items: list[ArtifactSummary] = []
+        for entry in sorted(out_dir.iterdir(), key=lambda p: p.name):
+            if not entry.is_file() or entry.is_symlink():
+                continue
+            if not entry.resolve().is_relative_to(out_dir):
+                continue
+            items.append(ArtifactSummary(name=entry.name, size_bytes=entry.stat().st_size))
+        return items
+
+    def read_artifact(self, task_id: str, filename: str) -> ArtifactContentResponse:
+        safe_name = validate_artifact_filename(filename)
+        repo = self._require_repo()
+        if repo.get_task(task_id) is None:
+            raise KeyError(f"Task '{task_id}' not found.")
+        out_dir = task_output_dir(self._workspace.root_dir, task_id)
+        target = out_dir / safe_name
+        if target.is_symlink():
+            raise ValueError("Refusing to read symlink artifact.")
+        resolved = target.resolve()
+        if not resolved.is_relative_to(out_dir):
+            raise ValueError("Artifact path escapes task output directory.")
+        if not resolved.is_file():
+            raise KeyError(f"Artifact '{safe_name}' not found for task '{task_id}'.")
+        return ArtifactContentResponse(
+            name=safe_name,
+            content=resolved.read_text(encoding="utf-8"),
+        )
