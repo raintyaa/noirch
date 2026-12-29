@@ -49,6 +49,19 @@ class WorkspaceConfig:
     def outputs_root(self) -> Path:
         return self.root_dir / "outputs"
 
+    def config_file_path(self) -> Path:
+        return find_workspace_config_path(self.root_dir) or (self.root_dir / "workspace.yaml")
+
+
+def find_workspace_config_path(root: Path) -> Path | None:
+    """Locate `workspace.yaml` at the workspace root or under `.noirch/workspace.yaml`."""
+    root_resolved = root.resolve()
+    candidates = (root_resolved / "workspace.yaml", root_resolved / ".noirch" / "workspace.yaml")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
 
 class _LimitsYaml(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -182,8 +195,8 @@ def load_workspace(workspace_dir: Path | str) -> WorkspaceConfig:
     if not root.is_dir():
         raise WorkspaceLoadError(f"Workspace directory not found: {root}")
 
-    config_path = root / "workspace.yaml"
-    if not config_path.is_file():
+    config_path = find_workspace_config_path(root)
+    if config_path is None:
         raise WorkspaceLoadError(f"Missing workspace.yaml in {root}")
     if not config_path.resolve().is_relative_to(root):
         raise WorkspaceLoadError("workspace.yaml must not be a symlink escaping workspace root.")
