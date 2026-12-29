@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -22,8 +23,13 @@ from noirch.server.schemas import (
     CreateTaskRequest,
     CreateTaskResponse,
     HealthResponse,
+    InitWorkspaceRequest,
+    InspectWorkspaceRequest,
+    InspectWorkspaceResponse,
     MessageResponse,
     ModelCheckResponse,
+    OpenWorkspaceRequest,
+    RecentWorkspaceResponse,
     RespondApprovalRequest,
     RespondApprovalResponse,
     ResumeTaskResponse,
@@ -39,7 +45,8 @@ from noirch.server.security import (
 )
 from noirch.server.service import OrchestratorService
 from noirch.workspace.isolation import IsolationError
-from noirch.workspace.loader import WorkspaceConfig
+from noirch.workspace.loader import WorkspaceConfig, WorkspaceLoadError
+from noirch.workspace.recent import RecentWorkspacesStore
 
 
 def create_app(
@@ -47,9 +54,14 @@ def create_app(
     workspace: WorkspaceConfig,
     server_config: ServerConfig,
     adapter: WorkerAdapter,
+    recent_store: RecentWorkspacesStore | None = None,
 ) -> FastAPI:
     """Create a FastAPI app enforcing loopback-only Origin checks and Bearer auth."""
-    service = OrchestratorService(workspace=workspace, adapter=adapter)
+    service = OrchestratorService(
+        workspace=workspace,
+        adapter=adapter,
+        recent_store=recent_store,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncGenerator[None]:
@@ -97,11 +109,41 @@ def create_app(
 
     @app.get("/api/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
-        return HealthResponse(status="ok", version=__version__, workspace=workspace.name)
+        return HealthResponse(status="ok", version=__version__, workspace=service.workspace.name)
 
     @app.get("/api/workspace", response_model=WorkspaceResponse)
     async def get_workspace() -> WorkspaceResponse:
         return service.get_workspace_response()
+
+    @app.get("/api/workspaces/recent", response_model=list[RecentWorkspaceResponse])
+    async def list_recent_workspaces() -> list[RecentWorkspaceResponse]:
+        return service.list_recent_workspaces()
+
+    @app.post("/api/workspaces/inspect", response_model=InspectWorkspaceResponse)
+    async def inspect_workspace(body: InspectWorkspaceRequest) -> InspectWorkspaceResponse:
+        return service.inspect_workspace(body.path)
+
+    @app.post("/api/workspaces/open", response_model=WorkspaceResponse)
+    async def open_workspace(body: OpenWorkspaceRequest) -> WorkspaceResponse:
+        try:
+            return await service.switch_workspace(body.path)
+        except WorkspaceLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/workspaces/init", response_model=WorkspaceResponse, status_code=201)
+    async def init_workspace_route(body: InitWorkspaceRequest) -> WorkspaceResponse:
+        try:
+            return await service.init_and_switch_workspace(
+                path=body.path,
+                name=body.name,
+                template=body.template,
+                layout=body.layout,
+                create_dir=body.create_dir,
+            )
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (WorkspaceLoadError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/workspace/check", response_model=ModelCheckResponse)
     async def check_workspace_models() -> ModelCheckResponse:
@@ -230,8 +272,26 @@ def create_app(
 
         await websocket.accept()
         wakeup = service.subscribe_events()
+        ws_gen = service.workspace_generation
         try:
             while True:
+                if service.workspace_generation != ws_gen:
+                    ws_gen = service.workspace_generation
+                    cursor = 0
+                    await websocket.send_json(
+                        {
+                            "seq": 0,
+                            "event_id": f"workspace-switch-{ws_gen}",
+                            "type": "workspace_switched",
+                            "channel_id": None,
+                            "task_id": None,
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "payload": {
+                                "workspace": service.workspace.name,
+                                "root_dir": str(service.workspace.root_dir),
+                            },
+                        }
+                    )
                 events = service.list_event_envelopes(
                     channel_id=channel_filter,
                     after_seq=cursor,

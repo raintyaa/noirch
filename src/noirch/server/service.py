@@ -7,6 +7,7 @@ import json
 import sqlite3
 from contextlib import suppress
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import cast
 
 from noirch.adapters.base import WorkerAdapter
@@ -27,15 +28,24 @@ from noirch.server.schemas import (
     ArtifactContentResponse,
     ArtifactSummary,
     ChannelSummary,
+    InspectWorkspaceResponse,
     MessageResponse,
     ModelCheckResponse,
+    RecentWorkspaceResponse,
     TaskResponse,
     WorkspaceResponse,
 )
 from noirch.store.db import initialize_database, open_database
 from noirch.store.repository import StateRepository
 from noirch.workspace.isolation import task_output_dir, validate_artifact_filename
-from noirch.workspace.loader import WorkspaceConfig
+from noirch.workspace.loader import WorkspaceConfig, load_workspace
+from noirch.workspace.manager import (
+    WorkspaceLayout,
+    WorkspaceTemplate,
+    init_workspace,
+    inspect_workspace_dir,
+)
+from noirch.workspace.recent import RecentWorkspacesStore
 
 
 def _parse_json_object(raw: str) -> dict[str, object]:
@@ -94,9 +104,17 @@ def _event_to_envelope(event: EventRecord) -> dict[str, object]:
 class OrchestratorService:
     """Owns SQLite connection, background channel runners, approvals, and WS wakeups."""
 
-    def __init__(self, *, workspace: WorkspaceConfig, adapter: WorkerAdapter) -> None:
+    def __init__(
+        self,
+        *,
+        workspace: WorkspaceConfig,
+        adapter: WorkerAdapter,
+        recent_store: RecentWorkspacesStore | None = None,
+    ) -> None:
         self._workspace = workspace
         self._adapter = adapter
+        self._recent_store = recent_store if recent_store is not None else RecentWorkspacesStore()
+        self._workspace_generation = 0
         self._conn: sqlite3.Connection | None = None
         self._repo: StateRepository | None = None
         self._runners: dict[str, asyncio.Task[RunOutcome]] = {}
@@ -110,6 +128,10 @@ class OrchestratorService:
     @property
     def workspace(self) -> WorkspaceConfig:
         return self._workspace
+
+    @property
+    def workspace_generation(self) -> int:
+        return self._workspace_generation
 
     def _require_repo(self) -> StateRepository:
         if self._repo is None:
@@ -126,9 +148,10 @@ class OrchestratorService:
         reconcile_on_startup(repo)
         self._conn = conn
         self._repo = repo
+        with suppress(OSError):
+            _ = self._recent_store.record(self._workspace)
 
-    async def close(self) -> None:
-        """Cancel active runners cleanly and close the SQLite connection."""
+    async def _stop_runtime(self) -> None:
         for event in self._cancel_events.values():
             event.set()
         for future in list(self._approval_futures.values()):
@@ -145,12 +168,68 @@ class OrchestratorService:
         self._approval_futures.clear()
         self._approval_channels.clear()
         self._presubmitted_decisions.clear()
-        self.notify_events()
 
         if self._conn is not None:
             self._conn.close()
             self._conn = None
             self._repo = None
+
+    async def close(self) -> None:
+        """Cancel active runners cleanly and close the SQLite connection."""
+        await self._stop_runtime()
+        self.notify_events()
+
+    async def switch_workspace(self, workspace_dir: Path | str) -> WorkspaceResponse:
+        """Validate target workspace first, then cleanly switch DB and notify WS listeners."""
+        new_ws = load_workspace(workspace_dir)
+        await self._stop_runtime()
+        self._workspace = new_ws
+        self._agent_names = {agent.id: agent.name for agent in new_ws.agents}
+        self._workspace_generation += 1
+        self.start()
+        self.notify_events()
+        return self.get_workspace_response()
+
+    async def init_and_switch_workspace(
+        self,
+        *,
+        path: str,
+        name: str | None,
+        template: WorkspaceTemplate,
+        layout: WorkspaceLayout,
+        create_dir: bool,
+    ) -> WorkspaceResponse:
+        """Scaffold a new workspace on disk and switch the live service to it."""
+        created = init_workspace(
+            path,
+            name=name,
+            template=template,
+            layout=layout,
+            create_dir=create_dir,
+        )
+        return await self.switch_workspace(created.root_dir)
+
+    def list_recent_workspaces(self) -> list[RecentWorkspaceResponse]:
+        return [
+            RecentWorkspaceResponse(
+                name=entry.name,
+                path=entry.path,
+                last_opened_at=entry.last_opened_at,
+                exists=entry.exists,
+            )
+            for entry in self._recent_store.list_recent()
+        ]
+
+    def inspect_workspace(self, path: str) -> InspectWorkspaceResponse:
+        info = inspect_workspace_dir(path)
+        return InspectWorkspaceResponse(
+            path=str(info.path),
+            exists=info.exists,
+            is_dir=info.is_dir,
+            has_workspace=info.has_workspace,
+            workspace_name=info.workspace_name,
+            error=info.error,
+        )
 
     def notify_events(self) -> None:
         for event in list(self._subscribers):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from noirch.runtime.loop import ApprovalChoice
@@ -127,3 +129,35 @@ class ArtifactSummary(BaseModel):
 class ArtifactContentResponse(BaseModel):
     name: str
     content: str
+
+
+class RecentWorkspaceResponse(BaseModel):
+    name: str
+    path: str
+    last_opened_at: str
+    exists: bool
+
+
+class InspectWorkspaceRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class InspectWorkspaceResponse(BaseModel):
+    path: str
+    exists: bool
+    is_dir: bool
+    has_workspace: bool
+    workspace_name: str | None = None
+    error: str | None = None
+
+
+class OpenWorkspaceRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class InitWorkspaceRequest(BaseModel):
+    path: str = Field(min_length=1)
+    name: str | None = None
+    template: Literal["coding", "general"] = "coding"
+    layout: Literal["hidden", "root"] = "hidden"
+    create_dir: bool = True
