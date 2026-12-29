@@ -882,6 +882,26 @@ class StateRepository:
             ).fetchall()
         return [_row_to_approval(r) for r in rows]
 
+    def append_event(
+        self,
+        *,
+        channel_id: str,
+        task_id: str | None,
+        event_type: str,
+        payload: dict[str, object],
+        now: str,
+    ) -> None:
+        """Append a single durable audit event inside a `BEGIN IMMEDIATE` transaction."""
+        with immediate_transaction(self._conn) as cursor:
+            _insert_event(
+                cursor,
+                channel_id=channel_id,
+                task_id=task_id,
+                event_type=event_type,
+                payload=payload,
+                created_at=now,
+            )
+
     def list_events(
         self,
         channel_id: str | None = None,

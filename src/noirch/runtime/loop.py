@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import json
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,14 +24,16 @@ from noirch.domain.models import (
     Channel,
     Task,
     TaskStatus,
+    ToolPermissionMode,
     WorkspaceLimits,
 )
-from noirch.domain.output import AgentOutput, AgentOutputError, parse_agent_output
+from noirch.domain.output import AgentOutput, AgentOutputError, ToolCallOutput, parse_agent_output
 from noirch.domain.packets import build_context_packet
-from noirch.domain.policy import evaluate_approval_gate
+from noirch.domain.policy import evaluate_approval_gate, evaluate_tool_permission
 from noirch.domain.routing import route_agent_action, route_human_message
 from noirch.runtime.recovery import reconcile_on_startup
 from noirch.store.repository import StateRepository
+from noirch.tools import ToolExecResult, ToolExecutionError, ToolExecutor, ToolSecurityError
 from noirch.workspace.isolation import IsolationError, write_approved_artifacts
 from noirch.workspace.loader import WorkspaceConfig
 
@@ -107,6 +109,52 @@ def _extract_handoff_payload(payload_json: str) -> tuple[str | None, str | None]
     )
 
 
+def _extract_tool_exec_payload(
+    payload_json: str,
+) -> tuple[ToolCallOutput | None, list[ToolCallOutput]]:
+    try:
+        parsed: object = json.loads(payload_json)
+    except ValueError:
+        return None, []
+    if not isinstance(parsed, dict):
+        return None, []
+    body = cast(dict[str, object], parsed)
+    tool_name = body.get("tool")
+    raw_args = body.get("args")
+    current: ToolCallOutput | None = None
+    if isinstance(tool_name, str) and isinstance(raw_args, dict):
+        typed_args: dict[str, object] = {}
+        for k, v in cast(dict[object, object], raw_args).items():
+            if isinstance(k, str):
+                typed_args[k] = v
+        current = ToolCallOutput(tool=tool_name, args=typed_args)
+
+    remaining: list[ToolCallOutput] = []
+    raw_rem = body.get("remaining_calls")
+    if isinstance(raw_rem, list):
+        for item in cast(list[object], raw_rem):
+            if not isinstance(item, dict):
+                continue
+            item_dict = cast(dict[object, object], item)
+            rem_tool = item_dict.get("tool")
+            rem_args = item_dict.get("args")
+            if isinstance(rem_tool, str):
+                typed_rem_args: dict[str, object] = {}
+                if isinstance(rem_args, dict):
+                    for k, v in cast(dict[object, object], rem_args).items():
+                        if isinstance(k, str):
+                            typed_rem_args[k] = v
+                remaining.append(ToolCallOutput(tool=rem_tool, args=typed_rem_args))
+    return current, remaining
+
+
+def _format_tool_message(result: ToolExecResult) -> str:
+    status_label = "OK" if result.ok else "ERROR"
+    exit_part = f" (exit {result.exit_code})" if result.exit_code is not None else ""
+    body = result.diff if result.diff else result.output
+    return f"[Tool: {result.tool} · {status_label}{exit_part}] {result.summary}\n{body}"
+
+
 def _effective_action(decision_kind: str) -> AgentAction:
     if decision_kind == "propose_final":
         return AgentAction.FINAL
@@ -131,6 +179,7 @@ class OrchestrationLoop:
         id_fn: Callable[[], str] = _new_id,
         on_progress: Callable[[str], None] | None = None,
         on_state_change: Callable[[], None] | None = None,
+        tool_secrets: Sequence[str] = (),
     ) -> None:
         self._workspace = workspace
         self._repo = repo
@@ -140,6 +189,12 @@ class OrchestrationLoop:
         self._id_fn = id_fn
         self._on_progress = on_progress
         self._on_state_change = on_state_change
+        self._tool_secrets = tuple(tool_secrets)
+        self._tool_executor = ToolExecutor(
+            workspace.root_dir,
+            workspace.tools,
+            secrets=self._tool_secrets,
+        )
 
     def _emit(self, text: str) -> None:
         if self._on_progress is not None:
@@ -372,6 +427,7 @@ class OrchestrationLoop:
                 messages=messages,
                 limits=self._effective_limits(task),
                 repair_feedback=repair_feedback,
+                tools_enabled=self._workspace.tools.enabled,
             )
             self._emit(
                 f"Turn {task.turn_count + 1} for '{agent.id}' on task {task.id}"
@@ -413,6 +469,153 @@ class OrchestrationLoop:
 
         return None
 
+    def _tool_step_count(self, channel_id: str, task_id: str) -> int:
+        events = self._repo.list_events(channel_id)
+        return sum(1 for ev in events if ev.task_id == task_id and ev.type == "tool_step")
+
+    def _tool_step_limit(self, task: Task) -> int:
+        base = self._workspace.tools.max_tool_steps_per_turn
+        bonus = 0
+        for approval in self._repo.list_approvals_for_task(task.id):
+            if (
+                approval.action_kind is ApprovalActionKind.LIMIT_REACHED
+                and approval.status is ApprovalStatus.APPROVED
+                and approval.feedback is not None
+                and approval.feedback.startswith("extend:")
+            ):
+                suffix = approval.feedback.removeprefix("extend:").strip()
+                try:
+                    amount = int(suffix)
+                except ValueError:
+                    continue
+                if amount > 0:
+                    bonus += amount
+        return base + bonus
+
+    def _record_tool_result(
+        self,
+        channel_id: str,
+        task_id: str,
+        result: ToolExecResult,
+    ) -> None:
+        now = self._now_fn()
+        self._repo.append_event(
+            channel_id=channel_id,
+            task_id=task_id,
+            event_type="tool_call_executed",
+            payload={
+                "tool": result.tool,
+                "ok": result.ok,
+                "summary": result.summary,
+                "output": result.output,
+                "diff": result.diff,
+                "exit_code": result.exit_code,
+            },
+            now=now,
+        )
+        self._repo.append_message(
+            message_id=f"msg-{self._id_fn()}",
+            channel_id=channel_id,
+            task_id=task_id,
+            author_kind=AuthorKind.SYSTEM,
+            author_id="system",
+            content=_format_tool_message(result),
+            command_id=f"toolres-{self._id_fn()}",
+            now=now,
+        )
+
+    async def _process_tool_calls(
+        self,
+        channel_id: str,
+        task: Task,
+        calls: list[ToolCallOutput],
+        cancel_event: asyncio.Event,
+    ) -> bool:
+        """Process calls sequentially; returns True when paused for human approval."""
+        for idx, call in enumerate(calls):
+            now = self._now_fn()
+            self._repo.append_event(
+                channel_id=channel_id,
+                task_id=task.id,
+                event_type="tool_call_requested",
+                payload={"tool": call.tool, "args": call.args},
+                now=now,
+            )
+            mode = evaluate_tool_permission(call.tool, self._workspace.tools)
+            if mode is ToolPermissionMode.DENY:
+                self._repo.append_event(
+                    channel_id=channel_id,
+                    task_id=task.id,
+                    event_type="tool_call_denied",
+                    payload={
+                        "tool": call.tool,
+                        "args": call.args,
+                        "reason": "Blocked by workspace tool policy.",
+                    },
+                    now=now,
+                )
+                self._repo.append_message(
+                    message_id=f"msg-{self._id_fn()}",
+                    channel_id=channel_id,
+                    task_id=task.id,
+                    author_kind=AuthorKind.SYSTEM,
+                    author_id="system",
+                    content=(
+                        f"[Tool: {call.tool} · DENIED] Blocked by workspace tool policy "
+                        "(mode: deny)."
+                    ),
+                    command_id=f"tooldeny-{self._id_fn()}",
+                    now=now,
+                )
+                continue
+
+            if mode is ToolPermissionMode.AUTO:
+                result = await self._tool_executor.execute(call, cancel_event=cancel_event)
+                self._record_tool_result(channel_id, task.id, result)
+                self._notify()
+                continue
+
+            # ASK: validate & compute diff/command preview before pausing for human approval.
+            try:
+                preview = self._tool_executor.prepare_preview(call)
+            except (ToolSecurityError, ToolExecutionError) as exc:
+                self._record_tool_result(
+                    channel_id,
+                    task.id,
+                    ToolExecResult(
+                        ok=False,
+                        tool=call.tool,
+                        summary=f"Tool error: {exc}",
+                        output=str(exc),
+                    ),
+                )
+                self._notify()
+                continue
+
+            remaining = [{"tool": item.tool, "args": item.args} for item in calls[idx + 1 :]]
+            self._repo.create_approval(
+                approval_id=f"apr-{self._id_fn()}",
+                task_id=task.id,
+                agent_id=task.owner_agent_id,
+                action_kind=ApprovalActionKind.TOOL_EXEC,
+                summary=preview.summary,
+                payload={
+                    "tool": call.tool,
+                    "args": call.args,
+                    "category": preview.category.value,
+                    "path": preview.path,
+                    "diff": preview.diff,
+                    "command": preview.command,
+                    "cwd": preview.cwd,
+                    "remaining_calls": remaining,
+                },
+                now=now,
+            )
+            self._emit(f"Approval gate (tool_exec: {call.tool}) triggered on task {task.id}.")
+            return True
+
+        return False
+
     async def _execute_claimed_task(
         self,
         channel: Channel,
@@ -452,6 +655,58 @@ class OrchestrationLoop:
             cancel_event=cancel_event,
         )
         if output is None:
+            return
+
+        if output.action is AgentAction.TOOL:
+            step_num = self._tool_step_count(channel.id, task.id) + 1
+            step_limit = self._tool_step_limit(task)
+            now = self._now_fn()
+            if step_num > step_limit:
+                self._repo.create_approval(
+                    approval_id=f"apr-{self._id_fn()}",
+                    task_id=task.id,
+                    agent_id=task.owner_agent_id,
+                    action_kind=ApprovalActionKind.LIMIT_REACHED,
+                    summary=f"Tool step limit reached ({step_limit} steps).",
+                    payload={
+                        "turn_count": task.turn_count,
+                        "hop_count": task.hop_count,
+                        "tool_steps": step_num - 1,
+                    },
+                    now=now,
+                )
+                return
+
+            self._repo.append_event(
+                channel_id=channel.id,
+                task_id=task.id,
+                event_type="tool_step",
+                payload={"step": step_num, "count": len(output.tool_calls)},
+                now=now,
+            )
+            self._repo.append_message(
+                message_id=f"msg-{self._id_fn()}",
+                channel_id=channel.id,
+                task_id=task.id,
+                author_kind=AuthorKind.AGENT,
+                author_id=task.owner_agent_id,
+                content=output.reply,
+                command_id=f"{task.id}:toolstep:{step_num}",
+                now=now,
+            )
+            paused = await self._process_tool_calls(
+                channel.id,
+                task,
+                output.tool_calls,
+                cancel_event,
+            )
+            if not paused:
+                self._repo.update_task_state(
+                    task.id,
+                    status=TaskStatus.QUEUED,
+                    clear_last_error=True,
+                    now=self._now_fn(),
+                )
             return
 
         next_turn = task.turn_count + 1
@@ -635,6 +890,87 @@ class OrchestrationLoop:
         if decision.choice == "cancel":
             self._repo.cancel_task_tree(root_task_id, now=now)
             self._emit(f"Cancelled task tree {root_task_id} at approval gate {approval.id}.")
+            return
+
+        if approval.action_kind is ApprovalActionKind.TOOL_EXEC:
+            call, remaining = _extract_tool_exec_payload(approval.payload_json)
+            if decision.choice == "approve":
+                if call is None:
+                    self._repo.resolve_approval(
+                        approval.id,
+                        status=ApprovalStatus.REJECTED,
+                        feedback="Invalid tool_exec approval payload.",
+                        next_task_status=TaskStatus.PAUSED,
+                        now=now,
+                    )
+                    return
+                self._repo.append_event(
+                    channel_id=task.channel_id,
+                    task_id=task.id,
+                    event_type="tool_call_approved",
+                    payload={"tool": call.tool, "args": call.args},
+                    now=now,
+                )
+                result = await self._tool_executor.execute(call)
+                self._record_tool_result(task.channel_id, task.id, result)
+                self._repo.resolve_approval(
+                    approval.id,
+                    status=ApprovalStatus.APPROVED,
+                    feedback=decision.feedback,
+                    next_task_status=TaskStatus.QUEUED,
+                    now=self._now_fn(),
+                )
+                self._emit(f"Approved and executed tool '{call.tool}' on task {task.id}.")
+                if remaining:
+                    await self._process_tool_calls(
+                        task.channel_id,
+                        task,
+                        remaining,
+                        asyncio.Event(),
+                    )
+                return
+
+            denied_tool = call.tool if call is not None else "unknown"
+            self._repo.append_event(
+                channel_id=task.channel_id,
+                task_id=task.id,
+                event_type="tool_call_denied",
+                payload={
+                    "tool": denied_tool,
+                    "args": call.args if call is not None else {},
+                    "reason": decision.feedback or "Rejected by human.",
+                },
+                now=now,
+            )
+            self._repo.resolve_approval(
+                approval.id,
+                status=ApprovalStatus.REJECTED,
+                feedback=decision.feedback,
+                next_task_status=TaskStatus.QUEUED,
+                now=now,
+            )
+            self._repo.append_message(
+                message_id=f"msg-{self._id_fn()}",
+                channel_id=task.channel_id,
+                task_id=task.id,
+                author_kind=AuthorKind.SYSTEM,
+                author_id="system",
+                content=f"[Tool: {denied_tool} · REJECTED] Tool call was rejected by the human.",
+                command_id=f"toolrej-{approval.id}",
+                now=now,
+            )
+            if decision.feedback and decision.feedback.strip():
+                self._repo.append_message(
+                    message_id=f"msg-{self._id_fn()}",
+                    channel_id=task.channel_id,
+                    task_id=task.id,
+                    author_kind=AuthorKind.HUMAN,
+                    author_id="human",
+                    content=decision.feedback.strip(),
+                    command_id=f"approval-feedback:{approval.id}",
+                    now=now,
+                )
+            self._emit(f"Rejected tool '{denied_tool}' on task {task.id}; queued next step.")
             return
 
         if approval.action_kind is ApprovalActionKind.FINALIZE:

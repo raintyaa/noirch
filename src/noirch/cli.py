@@ -70,6 +70,31 @@ def _format_artifact_preview(payload_json: str) -> str:
     return "\n".join(lines)
 
 
+def _format_tool_preview(payload_json: str) -> str:
+    try:
+        parsed: object = json.loads(payload_json)
+    except ValueError:
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    body = cast(dict[str, object], parsed)
+    tool_name = body.get("tool")
+    if not isinstance(tool_name, str):
+        return ""
+    lines = [f"  Tool: {tool_name}"]
+    command = body.get("command")
+    cwd = body.get("cwd")
+    if isinstance(command, str):
+        lines.append(f"  Command: {command}")
+    if isinstance(cwd, str):
+        lines.append(f"  CWD: {cwd}")
+    diff = body.get("diff")
+    if isinstance(diff, str) and diff.strip():
+        lines.append("  Diff preview:")
+        lines.extend(f"    {line}" for line in diff.splitlines()[:40])
+    return "\n".join(lines)
+
+
 def build_terminal_approval_handler(
     input_fn: InputFn,
     out: TextIO,
@@ -80,7 +105,11 @@ def build_terminal_approval_handler(
         out.write(f"\n[Approval Required] id={approval.id} task={task.id}\n")
         out.write(f"  Action: {approval.action_kind.value} (agent: {approval.agent_id})\n")
         out.write(f"  Summary: {approval.summary}\n")
-        preview = _format_artifact_preview(approval.payload_json)
+        preview = (
+            _format_tool_preview(approval.payload_json)
+            if approval.action_kind is ApprovalActionKind.TOOL_EXEC
+            else _format_artifact_preview(approval.payload_json)
+        )
         if preview:
             out.write(f"{preview}\n")
 
