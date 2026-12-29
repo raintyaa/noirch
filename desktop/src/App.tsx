@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NoirchClient } from "./api/client";
-import { normalizeBaseUrl, resolveInitialConnection } from "./api/connection";
+import {
+  isTauriRuntime,
+  normalizeBaseUrl,
+  pickNativeFolder,
+  resolveInitialConnection,
+} from "./api/connection";
 import { EventStreamClient, type EventStreamStatus } from "./api/events";
 import type {
   ApprovalResponse,
   BackendConnection,
   ChannelSummary,
+  InitWorkspaceRequest,
+  InspectWorkspaceResponse,
   MessageResponse,
+  RecentWorkspace,
   RespondApprovalRequest,
   TaskResponse,
   WorkspaceResponse,
@@ -21,11 +29,13 @@ import {
 import { Sidebar } from "./components/Sidebar";
 import { StatusBadge } from "./components/StatusBadge";
 import { TranscriptView } from "./components/TranscriptView";
+import { WorkspaceModal } from "./components/WorkspaceModal";
 
 export interface AppProps {
   initialConnection?: BackendConnection;
   clientFactory?: (baseUrl: string, token: string) => NoirchClient;
   disableWebSocket?: boolean;
+  folderPicker?: (initialDir?: string) => Promise<string | null>;
 }
 
 interface BannerState {
@@ -41,6 +51,7 @@ export function App({
   initialConnection,
   clientFactory = defaultClientFactory,
   disableWebSocket = false,
+  folderPicker,
 }: AppProps) {
   const [connection, setConnection] = useState<BackendConnection | null>(
     initialConnection ?? null,
@@ -58,6 +69,8 @@ export function App({
   const [submittingRequest, setSubmittingRequest] = useState(false);
   const [checkingModels, setCheckingModels] = useState(false);
   const [banner, setBanner] = useState<BannerState | null>(null);
+  const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
+  const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspace[]>([]);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
@@ -191,7 +204,18 @@ export function App({
       baseUrl: connection.baseUrl,
       token: connection.token,
       onStatusChange: setWsStatus,
-      onEvent: () => {
+      onEvent: (event) => {
+        if (event.type === "workspace_switched") {
+          setSelectedChannelId(null);
+          selectedChannelRef.current = null;
+          setSelectedArtifact(null);
+          setMessages([]);
+          setTasks([]);
+          setApprovals([]);
+          setArtifacts([]);
+          void refreshAll(client, null);
+          return;
+        }
         if (refreshTimerRef.current !== null) {
           return;
         }
@@ -232,6 +256,84 @@ export function App({
   const handleNewRun = useCallback(() => {
     composerRef.current?.focus();
   }, []);
+
+  const loadRecentWorkspaces = useCallback(async () => {
+    if (!client) {
+      setRecentWorkspaces([]);
+      return;
+    }
+    try {
+      const items = await client.listRecentWorkspaces();
+      setRecentWorkspaces(items);
+    } catch {
+      // Keep existing recent list if request fails transiently.
+    }
+  }, [client]);
+
+  const handleOpenWorkspaceModal = useCallback(() => {
+    setWorkspaceModalOpen(true);
+    void loadRecentWorkspaces();
+  }, [loadRecentWorkspaces]);
+
+  const handlePickFolder = useCallback(async (): Promise<string | null> => {
+    if (folderPicker) {
+      return folderPicker(workspace?.root_dir);
+    }
+    return pickNativeFolder(workspace?.root_dir);
+  }, [folderPicker, workspace?.root_dir]);
+
+  const handleInspectWorkspace = useCallback(
+    async (path: string): Promise<InspectWorkspaceResponse> => {
+      if (!client) {
+        throw new Error("Connect to noirch serve before inspecting folders.");
+      }
+      return client.inspectWorkspace(path);
+    },
+    [client],
+  );
+
+  const resetForWorkspaceSwitch = useCallback(
+    async (activeClient: NoirchClient, nextWorkspace: WorkspaceResponse) => {
+      setWorkspace(nextWorkspace);
+      setSelectedChannelId(null);
+      selectedChannelRef.current = null;
+      setSelectedArtifact(null);
+      setMessages([]);
+      setTasks([]);
+      setApprovals([]);
+      setArtifacts([]);
+      setWorkspaceModalOpen(false);
+      setBanner({
+        tone: "success",
+        text: `Switched to project '${nextWorkspace.name}'.`,
+      });
+      await refreshAll(activeClient, null);
+      await loadRecentWorkspaces();
+    },
+    [refreshAll, loadRecentWorkspaces],
+  );
+
+  const handleOpenWorkspace = useCallback(
+    async (path: string) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      const switched = await client.openWorkspace(path);
+      await resetForWorkspaceSwitch(client, switched);
+    },
+    [client, resetForWorkspaceSwitch],
+  );
+
+  const handleInitWorkspace = useCallback(
+    async (payload: InitWorkspaceRequest) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      const created = await client.initWorkspace(payload);
+      await resetForWorkspaceSwitch(client, created);
+    },
+    [client, resetForWorkspaceSwitch],
+  );
 
   const handleConnectManual = useCallback((baseUrl: string, token: string) => {
     setConnection({
@@ -384,6 +486,7 @@ export function App({
           selectedChannelId={selectedChannelId}
           onSelectChannel={handleSelectChannel}
           onNewRun={handleNewRun}
+          onOpenWorkspaceModal={handleOpenWorkspaceModal}
         />
 
         <main className="center-pane">
@@ -444,6 +547,18 @@ export function App({
           onOpenArtifact={handleOpenArtifact}
         />
       </div>
+
+      <WorkspaceModal
+        open={workspaceModalOpen}
+        activeWorkspacePath={workspace?.root_dir ?? null}
+        recentWorkspaces={recentWorkspaces}
+        canBrowseNative={Boolean(folderPicker) || isTauriRuntime()}
+        onClose={() => setWorkspaceModalOpen(false)}
+        onPickFolder={handlePickFolder}
+        onInspectWorkspace={handleInspectWorkspace}
+        onOpenWorkspace={handleOpenWorkspace}
+        onInitWorkspace={handleInitWorkspace}
+      />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { FolderGit2, Plus } from "lucide-react";
+import { FolderOpen, Plus } from "lucide-react";
 import type { ChannelSummary, WorkspaceResponse } from "../api/types";
 import { StatusBadge } from "./StatusBadge";
 
@@ -8,6 +8,7 @@ export interface SidebarProps {
   selectedChannelId: string | null;
   onSelectChannel: (channelId: string) => void;
   onNewRun: () => void;
+  onOpenWorkspaceModal: () => void;
 }
 
 function formatShortTime(iso: string): string {
@@ -29,21 +30,32 @@ export function Sidebar({
   selectedChannelId,
   onSelectChannel,
   onNewRun,
+  onOpenWorkspaceModal,
 }: SidebarProps) {
   return (
     <aside className="sidebar" aria-label="Workspace channels">
       <div className="sidebar-header">
+        <button
+          type="button"
+          className="workspace-switcher"
+          onClick={onOpenWorkspaceModal}
+          title={workspace ? workspace.root_dir : "Open or create a project folder"}
+        >
+          <span className="workspace-switcher-main">
+            <FolderOpen size={14} aria-hidden="true" />
+            <span className="workspace-switcher-name">
+              {workspace ? workspace.name : "Projects"}
+            </span>
+          </span>
+          <span className="workspace-switcher-hint">Switch</span>
+        </button>
+
         <button type="button" className="btn btn-primary" onClick={onNewRun}>
           <Plus size={14} aria-hidden="true" />
           <span>New Run</span>
         </button>
         {workspace && (
           <div className="sidebar-workspace-meta" title={workspace.root_dir}>
-            <FolderGit2
-              size={11}
-              style={{ display: "inline", verticalAlign: "-1px", marginRight: 5 }}
-              aria-hidden="true"
-            />
             {workspace.root_dir}
           </div>
         )}

@@ -126,6 +126,27 @@ function buildFakeClient() {
     name: "checklist.md",
     content: "# Saved Launch Checklist\n- Shipped",
   });
+  const listRecentWorkspaces = vi.fn().mockResolvedValue([
+    {
+      name: "demo-workspace",
+      path: "D:\\demo",
+      last_opened_at: "2026-12-29T08:00:00Z",
+      exists: true,
+    },
+  ]);
+  const inspectWorkspace = vi.fn().mockResolvedValue({
+    path: "D:\\projects\\new-coding-app",
+    exists: true,
+    is_dir: true,
+    has_workspace: false,
+    workspace_name: null,
+    error: null,
+  });
+  const initWorkspace = vi.fn().mockResolvedValue({
+    ...WORKSPACE,
+    name: "new-coding-app",
+    root_dir: "D:\\projects\\new-coding-app",
+  });
 
   const client = {
     getHealth: vi.fn().mockResolvedValue({
@@ -134,6 +155,10 @@ function buildFakeClient() {
       workspace: "demo-workspace",
     }),
     getWorkspace: vi.fn().mockResolvedValue(WORKSPACE),
+    listRecentWorkspaces,
+    inspectWorkspace,
+    openWorkspace: vi.fn().mockResolvedValue(WORKSPACE),
+    initWorkspace,
     checkModels: vi.fn().mockResolvedValue({ ok: true, missing_models: [], error: null }),
     listChannels: vi.fn().mockResolvedValue(CHANNELS),
     getTranscript: vi.fn().mockResolvedValue(MESSAGES),
@@ -152,7 +177,14 @@ function buildFakeClient() {
     readArtifact,
   } as unknown as NoirchClient;
 
-  return { client, createTask, respondApproval, readArtifact };
+  return {
+    client,
+    createTask,
+    respondApproval,
+    readArtifact,
+    inspectWorkspace,
+    initWorkspace,
+  };
 }
 
 describe("App workbench", () => {
@@ -172,7 +204,7 @@ describe("App workbench", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("demo-workspace")).toBeInTheDocument();
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
     });
     expect(screen.getByText("[Human]")).toBeInTheDocument();
     expect(screen.getByText("[Teammate Strategist]")).toBeInTheDocument();
@@ -224,6 +256,50 @@ describe("App workbench", () => {
     await waitFor(() => {
       expect(readArtifact).toHaveBeenCalledWith("task-root", "checklist.md");
       expect(screen.getByText(/# Saved Launch Checklist/)).toBeInTheDocument();
+    });
+  });
+
+  it("opens WorkspaceModal, browses a folder, and initializes a new coding project", async () => {
+    const { client, inspectWorkspace, initWorkspace } = buildFakeClient();
+    const folderPicker = vi.fn().mockResolvedValue("D:\\projects\\new-coding-app");
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        folderPicker={folderPicker}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /demo-workspace/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse/i }));
+    await waitFor(() => {
+      expect(folderPicker).toHaveBeenCalledTimes(1);
+      expect(inspectWorkspace).toHaveBeenCalledWith("D:\\projects\\new-coding-app");
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Create & Open Project/i }));
+    await waitFor(() => {
+      expect(initWorkspace).toHaveBeenCalledWith({
+        path: "D:\\projects\\new-coding-app",
+        name: "new-coding-app",
+        template: "coding",
+        layout: "hidden",
+        create_dir: true,
+      });
     });
   });
 });

@@ -77,4 +77,45 @@ describe("NoirchClient", () => {
       detail: "Approval already resolved.",
     } satisfies Partial<ApiError>);
   });
+
+  it("posts workspace open and init payloads", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ name: "my-app", root_dir: "D:\\my-app", agents: [] }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ name: "other-app", root_dir: "D:\\other", agents: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const client = new NoirchClient("http://127.0.0.1:8765", "tok");
+    await client.initWorkspace({
+      path: "D:\\my-app",
+      name: "my-app",
+      template: "coding",
+      layout: "hidden",
+      create_dir: true,
+    });
+    await client.openWorkspace("D:\\other");
+
+    const [initUrl, initOpts] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(initUrl).toBe("http://127.0.0.1:8765/api/workspaces/init");
+    expect(JSON.parse(String(initOpts.body))).toEqual({
+      path: "D:\\my-app",
+      name: "my-app",
+      template: "coding",
+      layout: "hidden",
+      create_dir: true,
+    });
+
+    const [openUrl, openOpts] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(openUrl).toBe("http://127.0.0.1:8765/api/workspaces/open");
+    expect(JSON.parse(String(openOpts.body))).toEqual({ path: "D:\\other" });
+  });
 });
