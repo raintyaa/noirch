@@ -1,6 +1,7 @@
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
-use std::io::Read;
+use std::io::{self, Read};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,7 +16,7 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const READY_TIMEOUT: Duration = Duration::from_secs(8);
+const READY_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 
@@ -134,6 +135,26 @@ pub fn resolve_launcher(explicit_bin: Option<&str>, search_roots: &[PathBuf]) ->
     }
 }
 
+pub fn build_serve_args(workspace: &Path, port: u16) -> Vec<OsString> {
+    vec![
+        OsString::from("serve"),
+        workspace.as_os_str().to_os_string(),
+        OsString::from("--host"),
+        OsString::from("127.0.0.1"),
+        OsString::from("--port"),
+        OsString::from(port.to_string()),
+        OsString::from("--skip-model-check"),
+    ]
+}
+
+fn drain_pipe<R: Read + Send + 'static>(pipe: Option<R>) {
+    if let Some(mut reader) = pipe {
+        thread::spawn(move || {
+            let _ = io::copy(&mut reader, &mut io::sink());
+        });
+    }
+}
+
 fn parse_workspace_arg() -> Option<PathBuf> {
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -242,14 +263,7 @@ impl BackendManager {
         let mut command = Command::new(&launcher.program);
         command
             .args(&launcher.args_prefix)
-            .arg("serve")
-            .arg("--workspace")
-            .arg(&workspace)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("--skip-model-check")
+            .args(build_serve_args(&workspace, port))
             .env("NOIRCH_SERVER_TOKEN", &token)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -329,6 +343,10 @@ impl BackendManager {
                 last_error: Some(detail),
             };
         }
+
+        // Drain piped stdout/stderr after readiness so Windows pipe buffers never block Uvicorn.
+        drain_pipe(child.stdout.take());
+        drain_pipe(child.stderr.take());
 
         Self {
             child: Some(child),
@@ -499,10 +517,30 @@ mod tests {
         assert_eq!(found_venv.program, venv_bin);
 
         let empty = make_temp_dir("launcher-empty");
-        let fallback = resolve_launcher(None, &[empty.clone()]);
+        let fallback = resolve_launcher(None, std::slice::from_ref(&empty));
         assert_eq!(fallback.program, PathBuf::from("noirch"));
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn build_serve_args_passes_workspace_positionally() {
+        let ws = Path::new(r"D:\demo\my-workspace");
+        let args = build_serve_args(ws, 9123);
+
+        assert_eq!(args[0], OsString::from("serve"));
+        assert_eq!(args[1], ws.as_os_str());
+        assert!(!args.iter().any(|arg| arg == "--workspace"));
+        assert_eq!(
+            args[2..],
+            [
+                OsString::from("--host"),
+                OsString::from("127.0.0.1"),
+                OsString::from("--port"),
+                OsString::from("9123"),
+                OsString::from("--skip-model-check"),
+            ]
+        );
     }
 }
