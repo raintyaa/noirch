@@ -1,11 +1,12 @@
 import { useMemo, useState } from "react";
-import { Bot, Check, Copy, FileCode2, ListTree, Play, Square } from "lucide-react";
+import { Bot, Check, Copy, FileCode2, ListTree, Play, Plus, Settings2, Square } from "lucide-react";
 import type {
   ArtifactContentResponse,
   ArtifactSummary,
   TaskResponse,
   WorkspaceResponse,
 } from "../api/types";
+import { ModelPicker } from "./ModelPicker";
 import { StatusBadge } from "./StatusBadge";
 
 export type InspectorTab = "tasks" | "artifacts" | "agents";
@@ -22,12 +23,15 @@ export interface SelectedArtifactState {
 export interface InspectorPanelProps {
   workspace: WorkspaceResponse | null;
   tasks: TaskResponse[];
+  models: string[];
   artifacts: ChannelArtifactItem[];
   selectedArtifact: SelectedArtifactState | null;
   loadingArtifact: boolean;
   onResumeTask: (taskId: string) => Promise<void>;
   onCancelTask: (taskId: string) => Promise<void>;
   onOpenArtifact: (taskId: string, filename: string) => Promise<void>;
+  onQuickChangeAgentModel: (agentId: string, model: string) => Promise<void>;
+  onOpenStudio: (agentId?: string) => void;
 }
 
 interface OrderedTask {
@@ -83,12 +87,15 @@ function canCancel(status: string): boolean {
 export function InspectorPanel({
   workspace,
   tasks,
+  models,
   artifacts,
   selectedArtifact,
   loadingArtifact,
   onResumeTask,
   onCancelTask,
   onOpenArtifact,
+  onQuickChangeAgentModel,
+  onOpenStudio,
 }: InspectorPanelProps) {
   const [activeTab, setActiveTab] = useState<InspectorTab>("tasks");
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
@@ -177,6 +184,11 @@ export function InspectorPanel({
                     <span>turns: {task.turn_count}</span>
                     <span>hops: {task.hop_count}</span>
                     {task.attempts > 0 && <span>attempts: {task.attempts}</span>}
+                    {task.model_override && (
+                      <span className="task-override-tag" title="Per-task model override">
+                        model: {task.model_override}
+                      </span>
+                    )}
                   </div>
                   {task.last_error && <div className="task-error">{task.last_error}</div>}
                   {(canResume(task.status) || canCancel(task.status)) && (
@@ -265,18 +277,56 @@ export function InspectorPanel({
               <p className="muted-note">Connect to a Noirch server to inspect agents.</p>
             ) : (
               <>
+                <div className="agent-studio-bar">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => onOpenStudio()}
+                  >
+                    <Settings2 size={12} aria-hidden="true" />
+                    <span>Open Studio</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onOpenStudio("__new__")}
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                    <span>Add Agent</span>
+                  </button>
+                </div>
+
                 {workspace.agents.map((agent) => (
                   <div key={agent.id} className="agent-card">
                     <div className="agent-card-top">
                       <span className="agent-name">{agent.name}</span>
-                      {agent.id === workspace.lead_agent_id && (
-                        <StatusBadge status="lead" />
-                      )}
+                      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                        {agent.id === workspace.lead_agent_id && (
+                          <StatusBadge status="lead" />
+                        )}
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => onOpenStudio(agent.id)}
+                        >
+                          Edit
+                        </button>
+                      </div>
                     </div>
                     <span className="agent-role">
                       @{agent.id} · {agent.role}
                     </span>
-                    <span className="agent-model">{agent.model}</span>
+                    <ModelPicker
+                      ariaLabel={`Model for ${agent.id}`}
+                      value={agent.model}
+                      models={models}
+                      compact
+                      onChange={(nextModel) => {
+                        if (nextModel && nextModel !== agent.model) {
+                          void onQuickChangeAgentModel(agent.id, nextModel);
+                        }
+                      }}
+                    />
                   </div>
                 ))}
 

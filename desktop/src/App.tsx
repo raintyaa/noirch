@@ -8,15 +8,19 @@ import {
 } from "./api/connection";
 import { EventStreamClient, type EventStreamStatus } from "./api/events";
 import type {
+  AgentDetailResponse,
   ApprovalResponse,
   BackendConnection,
   ChannelSummary,
+  CreateAgentRequest,
   InitWorkspaceRequest,
   InspectWorkspaceResponse,
   MessageResponse,
   RecentWorkspace,
   RespondApprovalRequest,
   TaskResponse,
+  UpdateAgentRequest,
+  UpdateWorkspaceSettingsRequest,
   WorkspaceResponse,
 } from "./api/types";
 import { Composer } from "./components/Composer";
@@ -28,6 +32,7 @@ import {
 } from "./components/InspectorPanel";
 import { Sidebar } from "./components/Sidebar";
 import { StatusBadge } from "./components/StatusBadge";
+import { StudioModal } from "./components/StudioModal";
 import { TranscriptView } from "./components/TranscriptView";
 import { WorkspaceModal } from "./components/WorkspaceModal";
 
@@ -71,6 +76,10 @@ export function App({
   const [banner, setBanner] = useState<BannerState | null>(null);
   const [workspaceModalOpen, setWorkspaceModalOpen] = useState(false);
   const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspace[]>([]);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
@@ -179,6 +188,16 @@ export function App({
     [loadChannelDetails],
   );
 
+  const loadAvailableModels = useCallback(async (activeClient: NoirchClient) => {
+    try {
+      const catalog = await activeClient.listModels();
+      setAvailableModels(catalog.models);
+      setModelsError(catalog.error);
+    } catch (err) {
+      setModelsError(err instanceof Error ? err.message : "Failed loading models.");
+    }
+  }, []);
+
   useEffect(() => {
     if (!client) {
       setWorkspace(null);
@@ -189,11 +208,14 @@ export function App({
       setApprovals([]);
       setArtifacts([]);
       setSelectedArtifact(null);
+      setAvailableModels([]);
+      setModelsError(null);
       return;
     }
     setBanner(null);
     void refreshAll(client);
-  }, [client, refreshAll]);
+    void loadAvailableModels(client);
+  }, [client, refreshAll, loadAvailableModels]);
 
   useEffect(() => {
     if (!client || !connection || disableWebSocket) {
@@ -373,8 +395,103 @@ export function App({
     }
   }, [client]);
 
+  const handleOpenStudio = useCallback(
+    (agentId?: string) => {
+      setStudioInitialAgentId(agentId ?? null);
+      setStudioOpen(true);
+      if (client) {
+        void loadAvailableModels(client);
+      }
+    },
+    [client, loadAvailableModels],
+  );
+
+  const handleRefreshModels = useCallback(async () => {
+    if (!client) {
+      return;
+    }
+    await loadAvailableModels(client);
+  }, [client, loadAvailableModels]);
+
+  const handleGetAgentDetail = useCallback(
+    async (agentId: string): Promise<AgentDetailResponse> => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      return client.getAgentDetail(agentId);
+    },
+    [client],
+  );
+
+  const handleCreateAgent = useCallback(
+    async (payload: CreateAgentRequest) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      const updated = await client.createAgent(payload);
+      setWorkspace(updated);
+      setBanner({ tone: "success", text: `Added agent '@${payload.id}'.` });
+    },
+    [client],
+  );
+
+  const handleUpdateAgent = useCallback(
+    async (agentId: string, payload: UpdateAgentRequest) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      const updated = await client.updateAgent(agentId, payload);
+      setWorkspace(updated);
+      setBanner({ tone: "success", text: `Updated agent '@${agentId}'.` });
+    },
+    [client],
+  );
+
+  const handleQuickChangeAgentModel = useCallback(
+    async (agentId: string, model: string) => {
+      if (!client) {
+        return;
+      }
+      try {
+        const updated = await client.updateAgent(agentId, { model });
+        setWorkspace(updated);
+        setBanner({ tone: "success", text: `Switched @${agentId} to ${model}.` });
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to switch agent model.",
+        });
+      }
+    },
+    [client],
+  );
+
+  const handleDeleteAgent = useCallback(
+    async (agentId: string) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      const updated = await client.deleteAgent(agentId);
+      setWorkspace(updated);
+      setBanner({ tone: "success", text: `Removed agent '@${agentId}'.` });
+    },
+    [client],
+  );
+
+  const handleUpdateSettings = useCallback(
+    async (payload: UpdateWorkspaceSettingsRequest) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      const updated = await client.updateWorkspaceSettings(payload);
+      setWorkspace(updated);
+      setBanner({ tone: "success", text: "Saved workspace policy and limits." });
+    },
+    [client],
+  );
+
   const handleSubmitRequest = useCallback(
-    async (requestText: string) => {
+    async (requestText: string, modelOverride: string | null) => {
       if (!client) {
         setBanner({ tone: "amber", text: "Connect to noirch serve before sending a request." });
         throw new Error("Not connected");
@@ -382,7 +499,7 @@ export function App({
       setSubmittingRequest(true);
       setBanner(null);
       try {
-        const created = await client.createTask(requestText);
+        const created = await client.createTask(requestText, modelOverride);
         await refreshAll(client, created.channel_id);
       } catch (err) {
         const message = err instanceof Error ? err.message : "Failed to start task.";
@@ -529,9 +646,12 @@ export function App({
 
           <Composer
             agents={workspace?.agents ?? []}
+            leadAgentId={workspace?.lead_agent_id}
+            models={availableModels}
             disabled={!client}
             submitting={submittingRequest}
             textareaRef={composerRef}
+            onRefreshModels={() => void handleRefreshModels()}
             onSubmit={handleSubmitRequest}
           />
         </main>
@@ -539,12 +659,15 @@ export function App({
         <InspectorPanel
           workspace={workspace}
           tasks={tasks}
+          models={availableModels}
           artifacts={artifacts}
           selectedArtifact={selectedArtifact}
           loadingArtifact={loadingArtifact}
           onResumeTask={handleResumeTask}
           onCancelTask={handleCancelTask}
           onOpenArtifact={handleOpenArtifact}
+          onQuickChangeAgentModel={handleQuickChangeAgentModel}
+          onOpenStudio={handleOpenStudio}
         />
       </div>
 
@@ -558,6 +681,21 @@ export function App({
         onInspectWorkspace={handleInspectWorkspace}
         onOpenWorkspace={handleOpenWorkspace}
         onInitWorkspace={handleInitWorkspace}
+      />
+
+      <StudioModal
+        open={studioOpen}
+        workspace={workspace}
+        models={availableModels}
+        modelsError={modelsError}
+        initialAgentId={studioInitialAgentId}
+        onClose={() => setStudioOpen(false)}
+        onRefreshModels={handleRefreshModels}
+        onGetAgentDetail={handleGetAgentDetail}
+        onCreateAgent={handleCreateAgent}
+        onUpdateAgent={handleUpdateAgent}
+        onDeleteAgent={handleDeleteAgent}
+        onUpdateSettings={handleUpdateSettings}
       />
     </div>
   );

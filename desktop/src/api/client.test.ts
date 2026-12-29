@@ -118,4 +118,69 @@ describe("NoirchClient", () => {
     expect(openUrl).toBe("http://127.0.0.1:8765/api/workspaces/open");
     expect(JSON.parse(String(openOpts.body))).toEqual({ path: "D:\\other" });
   });
+
+  it("handles listModels, model_override, agent CRUD, and settings update", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ models: ["cx/gpt-6-luna"], error: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ channel_id: "ch-2", root_task_id: "t-2", status: "queued" }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ name: "demo", agents: [] }), {
+          status: 201,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ name: "demo", agents: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ name: "demo", agents: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ name: "renamed", agents: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const client = new NoirchClient("http://127.0.0.1:8765", "tok");
+    const catalog = await client.listModels();
+    expect(catalog.models).toEqual(["cx/gpt-6-luna"]);
+
+    await client.createTask("Hello", "cx/gpt-6-luna");
+    await client.createAgent({
+      id: "coder",
+      name: "Coder",
+      role: "Writes code",
+      model: "cx/gpt-6-luna",
+      system_prompt: "Code cleanly.",
+    });
+    await client.updateAgent("coder", { model: "ag/claude-sonnet-5-5" });
+    await client.deleteAgent("coder");
+    await client.updateWorkspaceSettings({ name: "renamed", max_turns_per_task: 12 });
+
+    expect(JSON.parse(String((fetchMock.mock.calls[1] as [string, RequestInit])[1].body))).toEqual({
+      request: "Hello",
+      model_override: "cx/gpt-6-luna",
+    });
+    expect((fetchMock.mock.calls[3] as [string, RequestInit])[1].method).toBe("PUT");
+    expect((fetchMock.mock.calls[4] as [string, RequestInit])[1].method).toBe("DELETE");
+    expect((fetchMock.mock.calls[5] as [string, RequestInit])[1].method).toBe("PUT");
+  });
 });

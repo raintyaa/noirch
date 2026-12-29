@@ -148,6 +148,22 @@ function buildFakeClient() {
     name: "new-coding-app",
     root_dir: "D:\\projects\\new-coding-app",
   });
+  const listModels = vi.fn().mockResolvedValue({
+    models: ["ag/gemini-4-neon-high", "ag/claude-sonnet-5-5", "cx/gpt-6-luna"],
+    error: null,
+  });
+  const getAgentDetail = vi.fn().mockResolvedValue({
+    id: "strategist",
+    name: "Strategist",
+    role: "Leads planning and final drafts",
+    model: "ag/gemini-4-neon-high",
+    prompt_file: "agents/strategist.md",
+    system_prompt: "You are Strategist.",
+  });
+  const createAgent = vi.fn().mockResolvedValue(WORKSPACE);
+  const updateAgent = vi.fn().mockResolvedValue(WORKSPACE);
+  const deleteAgent = vi.fn().mockResolvedValue(WORKSPACE);
+  const updateWorkspaceSettings = vi.fn().mockResolvedValue(WORKSPACE);
 
   const client = {
     getHealth: vi.fn().mockResolvedValue({
@@ -160,6 +176,12 @@ function buildFakeClient() {
     inspectWorkspace,
     openWorkspace: vi.fn().mockResolvedValue(WORKSPACE),
     initWorkspace,
+    listModels,
+    getAgentDetail,
+    createAgent,
+    updateAgent,
+    deleteAgent,
+    updateWorkspaceSettings,
     checkModels: vi.fn().mockResolvedValue({ ok: true, missing_models: [], error: null }),
     listChannels: vi.fn().mockResolvedValue(CHANNELS),
     getTranscript: vi.fn().mockResolvedValue(MESSAGES),
@@ -185,6 +207,8 @@ function buildFakeClient() {
     readArtifact,
     inspectWorkspace,
     initWorkspace,
+    createAgent,
+    updateAgent,
   };
 }
 
@@ -235,7 +259,13 @@ describe("App workbench", () => {
       expect(respondApproval).toHaveBeenCalledWith("apr-1", { choice: "approve" });
     });
 
-    // Composer @mention chip + submit.
+    // Composer @mention chip + per-task model override + submit.
+    await waitFor(() => {
+      expect(screen.getByLabelText("Task model override")).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText("Task model override"), {
+      target: { value: "cx/gpt-6-luna" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "@strategist" }));
     const textarea = screen.getByLabelText("Task request");
     fireEvent.change(textarea, {
@@ -244,7 +274,10 @@ describe("App workbench", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(createTask).toHaveBeenCalledWith("@strategist Prepare release notes");
+      expect(createTask).toHaveBeenCalledWith(
+        "@strategist Prepare release notes",
+        "cx/gpt-6-luna",
+      );
     });
 
     // Artifacts tab preview.
@@ -300,6 +333,54 @@ describe("App workbench", () => {
         template: "coding",
         layout: "hidden",
         create_dir: true,
+      });
+    });
+  });
+
+  it("opens Agent & Model Studio and creates a new agent with a selected 9Router model", async () => {
+    const { client, createAgent } = buildFakeClient();
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Agent" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Agent ID"), { target: { value: "coder" } });
+    fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "Coder" } });
+    fireEvent.change(screen.getByLabelText("Role"), { target: { value: "Implements changes" } });
+    fireEvent.change(screen.getByLabelText("Agent model"), {
+      target: { value: "cx/gpt-6-luna" },
+    });
+    fireEvent.change(screen.getByLabelText(/System Prompt/i), {
+      target: { value: "Focus on minimal, tested diffs." },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create Agent" }));
+    await waitFor(() => {
+      expect(createAgent).toHaveBeenCalledWith({
+        id: "coder",
+        name: "Coder",
+        role: "Implements changes",
+        model: "cx/gpt-6-luna",
+        system_prompt: "Focus on minimal, tested diffs.",
       });
     });
   });
