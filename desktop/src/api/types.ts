@@ -26,6 +26,17 @@ export interface AgentSummary {
   model: string;
 }
 
+export type ToolPermissionMode = "auto" | "ask" | "deny";
+
+export interface ToolPermissions {
+  enabled: boolean;
+  read_only: ToolPermissionMode;
+  file_write: ToolPermissionMode;
+  shell_exec: ToolPermissionMode;
+  max_tool_steps_per_turn: number;
+  command_timeout_seconds: number;
+}
+
 export interface WorkspaceResponse {
   name: string;
   root_dir: string;
@@ -36,6 +47,7 @@ export interface WorkspaceResponse {
   packet_char_budget: number;
   turn_timeout_seconds: number;
   agents: AgentSummary[];
+  tools: ToolPermissions;
 }
 
 export interface ModelCheckResponse {
@@ -216,4 +228,34 @@ export interface UpdateWorkspaceSettingsRequest {
   max_hops_per_request?: number | null;
   packet_char_budget?: number | null;
   turn_timeout_seconds?: number | null;
+  tools_enabled?: boolean | null;
+  tools_read_only?: ToolPermissionMode | null;
+  tools_file_write?: ToolPermissionMode | null;
+  tools_shell_exec?: ToolPermissionMode | null;
+  max_tool_steps_per_turn?: number | null;
+  command_timeout_seconds?: number | null;
+}
+
+export interface ProjectFileEntry {
+  name: string;
+  path: string;
+  kind: "file" | "dir" | string;
+  size_bytes: number;
+}
+
+export interface ProjectFilesResponse {
+  path: string;
+  entries: ProjectFileEntry[];
+}
+
+export interface ProjectFileContentResponse {
+  path: string;
+  content: string;
+  truncated: boolean;
+}
+
+export interface GitStatusResponse {
+  ok: boolean;
+  status: string;
+  diff: string | null;
 }

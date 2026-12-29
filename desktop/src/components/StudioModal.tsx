@@ -3,6 +3,7 @@ import { Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import type {
   AgentDetailResponse,
   CreateAgentRequest,
+  ToolPermissionMode,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
   WorkspaceResponse,
@@ -60,6 +61,12 @@ export function StudioModal({
   const [maxHops, setMaxHops] = useState(4);
   const [packetBudget, setPacketBudget] = useState(60_000);
   const [turnTimeout, setTurnTimeout] = useState(120);
+  const [toolsEnabled, setToolsEnabled] = useState(true);
+  const [toolsReadOnly, setToolsReadOnly] = useState<ToolPermissionMode>("auto");
+  const [toolsFileWrite, setToolsFileWrite] = useState<ToolPermissionMode>("ask");
+  const [toolsShellExec, setToolsShellExec] = useState<ToolPermissionMode>("ask");
+  const [maxToolSteps, setMaxToolSteps] = useState(12);
+  const [commandTimeout, setCommandTimeout] = useState(60);
 
   const [busy, setBusy] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -79,6 +86,12 @@ export function StudioModal({
     setMaxHops(workspace.max_hops_per_request);
     setPacketBudget(workspace.packet_char_budget);
     setTurnTimeout(workspace.turn_timeout_seconds);
+    setToolsEnabled(workspace.tools?.enabled ?? true);
+    setToolsReadOnly(workspace.tools?.read_only ?? "auto");
+    setToolsFileWrite(workspace.tools?.file_write ?? "ask");
+    setToolsShellExec(workspace.tools?.shell_exec ?? "ask");
+    setMaxToolSteps(workspace.tools?.max_tool_steps_per_turn ?? 12);
+    setCommandTimeout(workspace.tools?.command_timeout_seconds ?? 60);
 
     if (initialAgentId === "__new__") {
       setIsNew(true);
@@ -227,6 +240,12 @@ export function StudioModal({
         max_hops_per_request: maxHops,
         packet_char_budget: packetBudget,
         turn_timeout_seconds: turnTimeout,
+        tools_enabled: toolsEnabled,
+        tools_read_only: toolsReadOnly,
+        tools_file_write: toolsFileWrite,
+        tools_shell_exec: toolsShellExec,
+        max_tool_steps_per_turn: maxToolSteps,
+        command_timeout_seconds: commandTimeout,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save workspace settings.");
@@ -564,6 +583,92 @@ export function StudioModal({
                   value={turnTimeout}
                   onChange={(e) => setTurnTimeout(Math.max(10, Number(e.target.value) || 10))}
                   disabled={busy}
+                />
+              </div>
+            </div>
+
+            <div className="field-group">
+              <label>Coding Tool Harness Permissions</label>
+              <div className="checkbox-row">
+                <label className="checkbox-item">
+                  <input
+                    type="checkbox"
+                    checked={toolsEnabled}
+                    onChange={(e) => setToolsEnabled(e.target.checked)}
+                    disabled={busy}
+                  />
+                  <span>Enable native coding tools (list/read/search/edit/git/shell)</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="template-grid">
+              <div className="field-group">
+                <label htmlFor="studio-tools-read">Read-only tools</label>
+                <select
+                  id="studio-tools-read"
+                  className="text-input"
+                  value={toolsReadOnly}
+                  onChange={(e) => setToolsReadOnly(e.target.value as ToolPermissionMode)}
+                  disabled={busy || !toolsEnabled}
+                >
+                  <option value="auto">auto (run immediately)</option>
+                  <option value="ask">ask (require approval)</option>
+                  <option value="deny">deny (blocked)</option>
+                </select>
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-tools-write">File edits / writes / deletes</label>
+                <select
+                  id="studio-tools-write"
+                  className="text-input"
+                  value={toolsFileWrite}
+                  onChange={(e) => setToolsFileWrite(e.target.value as ToolPermissionMode)}
+                  disabled={busy || !toolsEnabled}
+                >
+                  <option value="ask">ask (review diff first)</option>
+                  <option value="auto">auto (apply immediately)</option>
+                  <option value="deny">deny (blocked)</option>
+                </select>
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-tools-shell">Shell commands (run_command)</label>
+                <select
+                  id="studio-tools-shell"
+                  className="text-input"
+                  value={toolsShellExec}
+                  onChange={(e) => setToolsShellExec(e.target.value as ToolPermissionMode)}
+                  disabled={busy || !toolsEnabled}
+                >
+                  <option value="ask">ask (review command first)</option>
+                  <option value="auto">auto (run immediately)</option>
+                  <option value="deny">deny (blocked)</option>
+                </select>
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-max-tool-steps">Max tool steps / turn</label>
+                <input
+                  id="studio-max-tool-steps"
+                  type="number"
+                  min={1}
+                  max={50}
+                  className="text-input"
+                  value={maxToolSteps}
+                  onChange={(e) => setMaxToolSteps(Math.max(1, Number(e.target.value) || 1))}
+                  disabled={busy || !toolsEnabled}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-command-timeout">Command timeout (seconds)</label>
+                <input
+                  id="studio-command-timeout"
+                  type="number"
+                  min={5}
+                  max={600}
+                  className="text-input"
+                  value={commandTimeout}
+                  onChange={(e) => setCommandTimeout(Math.max(5, Number(e.target.value) || 5))}
+                  disabled={busy || !toolsEnabled}
                 />
               </div>
             </div>

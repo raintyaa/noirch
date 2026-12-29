@@ -1,11 +1,20 @@
 import { useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, FileText, XCircle } from "lucide-react";
+import {
+  AlertTriangle,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  FileText,
+  Terminal,
+  XCircle,
+} from "lucide-react";
 import type {
   ApprovalChoice,
   ApprovalResponse,
   ProposedArtifact,
   RespondApprovalRequest,
 } from "../api/types";
+import { DiffViewer } from "./DiffViewer";
 import { StatusBadge } from "./StatusBadge";
 
 export interface ApprovalCardProps {
@@ -35,7 +44,7 @@ function extractProposedArtifacts(payload: Record<string, unknown>): ProposedArt
   return results;
 }
 
-function titleForAction(actionKind: string): string {
+function titleForAction(actionKind: string, toolName?: string): string {
   switch (actionKind) {
     case "finalize":
       return "Approval Gate · Finalize Output";
@@ -43,6 +52,10 @@ function titleForAction(actionKind: string): string {
       return "Approval Gate · Agent Handoff";
     case "limit_reached":
       return "Approval Gate · Execution Limit Reached";
+    case "tool_exec":
+      return toolName
+        ? `Approval Gate · Tool Execution (${toolName})`
+        : "Approval Gate · Tool Execution";
     default:
       return `Approval Gate · ${actionKind}`;
   }
@@ -58,6 +71,7 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
   const proposedArtifacts = extractProposedArtifacts(approval.payload);
   const isLimitReached = approval.action_kind === "limit_reached";
   const isHandoff = approval.action_kind === "handoff";
+  const isToolExec = approval.action_kind === "tool_exec";
 
   const handoffAction =
     typeof approval.payload.action === "string" ? approval.payload.action : undefined;
@@ -67,6 +81,18 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
     typeof approval.payload.turn_count === "number" ? approval.payload.turn_count : undefined;
   const hopCount =
     typeof approval.payload.hop_count === "number" ? approval.payload.hop_count : undefined;
+  const toolName =
+    typeof approval.payload.tool === "string" ? approval.payload.tool : undefined;
+  const toolCategory =
+    typeof approval.payload.category === "string" ? approval.payload.category : undefined;
+  const toolDiff =
+    typeof approval.payload.diff === "string" && approval.payload.diff.trim()
+      ? approval.payload.diff
+      : undefined;
+  const toolCommand =
+    typeof approval.payload.command === "string" ? approval.payload.command : undefined;
+  const toolCwd = typeof approval.payload.cwd === "string" ? approval.payload.cwd : undefined;
+  const toolPath = typeof approval.payload.path === "string" ? approval.payload.path : undefined;
 
   const toggleArtifact = (name: string) => {
     setExpandedArtifacts((prev) => ({ ...prev, [name]: !prev[name] }));
@@ -93,15 +119,24 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
     >
       <div className="approval-header">
         <div className="approval-title">
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>{titleForAction(approval.action_kind)}</span>
+          {isToolExec && toolCommand ? (
+            <Terminal size={15} aria-hidden="true" />
+          ) : (
+            <AlertTriangle size={15} aria-hidden="true" />
+          )}
+          <span>{titleForAction(approval.action_kind, toolName)}</span>
         </div>
-        <StatusBadge status={approval.status} />
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {toolCategory && <StatusBadge status={toolCategory} />}
+          <StatusBadge status={approval.status} />
+        </div>
       </div>
 
       <div className="approval-meta">
         <span>agent: {approval.agent_id}</span>
         <span>task: {approval.task_id}</span>
+        {toolPath && <span>path: {toolPath}</span>}
+        {toolCwd && <span>cwd: {toolCwd}</span>}
         {isHandoff && handoffAction && <span>action: {handoffAction}</span>}
         {isHandoff && handoffTarget && <span>target: @{handoffTarget}</span>}
         {isLimitReached && turnCount !== undefined && <span>turns: {turnCount}</span>}
@@ -109,6 +144,12 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
       </div>
 
       <p className="approval-summary">{approval.summary}</p>
+
+      {isToolExec && toolCommand && (
+        <pre className="command-preview">{`$ ${toolCommand}`}</pre>
+      )}
+
+      {isToolExec && toolDiff && <DiffViewer diff={toolDiff} />}
 
       {proposedArtifacts.length > 0 && (
         <div className="approval-artifacts">

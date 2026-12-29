@@ -33,6 +33,14 @@ const WORKSPACE: WorkspaceResponse = {
       model: "ag/claude-sonnet-5-5",
     },
   ],
+  tools: {
+    enabled: true,
+    read_only: "auto",
+    file_write: "ask",
+    shell_exec: "ask",
+    max_tool_steps_per_turn: 12,
+    command_timeout_seconds: 60,
+  },
 };
 
 const CHANNELS: ChannelSummary[] = [
@@ -164,6 +172,23 @@ function buildFakeClient() {
   const updateAgent = vi.fn().mockResolvedValue(WORKSPACE);
   const deleteAgent = vi.fn().mockResolvedValue(WORKSPACE);
   const updateWorkspaceSettings = vi.fn().mockResolvedValue(WORKSPACE);
+  const listProjectFiles = vi.fn().mockResolvedValue({
+    path: ".",
+    entries: [
+      { name: "hello.py", path: "hello.py", kind: "file", size_bytes: 18 },
+    ],
+  });
+  const readProjectFile = vi.fn().mockResolvedValue({
+    path: "hello.py",
+    content: "print('hello noirch')\n",
+    truncated: false,
+  });
+  const getGitStatus = vi.fn().mockResolvedValue({
+    ok: true,
+    status: "## main",
+    diff: "--- a/hello.py\n+++ b/hello.py\n@@ -1 +1 @@\n-old\n+new\n",
+  });
+  const listChannelEvents = vi.fn().mockResolvedValue([]);
 
   const client = {
     getHealth: vi.fn().mockResolvedValue({
@@ -182,6 +207,10 @@ function buildFakeClient() {
     updateAgent,
     deleteAgent,
     updateWorkspaceSettings,
+    listProjectFiles,
+    readProjectFile,
+    getGitStatus,
+    listChannelEvents,
     checkModels: vi.fn().mockResolvedValue({ ok: true, missing_models: [], error: null }),
     listChannels: vi.fn().mockResolvedValue(CHANNELS),
     getTranscript: vi.fn().mockResolvedValue(MESSAGES),
@@ -382,6 +411,60 @@ describe("App workbench", () => {
         model: "cx/gpt-6-luna",
         system_prompt: "Focus on minimal, tested diffs.",
       });
+    });
+  });
+
+  it("renders tool_exec unified diff approval card and browses project files", async () => {
+    const { client, respondApproval } = buildFakeClient();
+    const diffApproval: ApprovalResponse = {
+      id: "apr-tool-1",
+      task_id: "task-root",
+      agent_id: "strategist",
+      action_kind: "tool_exec",
+      summary: "Edit hello.py (1 replacement)",
+      payload: {
+        tool: "edit_file",
+        category: "file_write",
+        path: "hello.py",
+        diff: "--- a/hello.py\n+++ b/hello.py\n@@ -1 +1 @@\n-VALUE = 1\n+VALUE = 42\n",
+      },
+      status: "pending",
+      feedback: null,
+      created_at: "2026-12-29T10:00:00Z",
+      resolved_at: null,
+    };
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue([diffApproval]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Approval Gate · Tool Execution (edit_file)")).toBeInTheDocument();
+    });
+    expect(screen.getByText("+VALUE = 42")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() => {
+      expect(respondApproval).toHaveBeenCalledWith("apr-tool-1", { choice: "approve" });
+    });
+
+    // Browse project file inside Inspector Files tab.
+    fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+    await waitFor(() => {
+      expect(screen.getByText("hello.py")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText("hello.py"));
+    await waitFor(() => {
+      expect(screen.getByText(/print\('hello noirch'\)/)).toBeInTheDocument();
     });
   });
 });

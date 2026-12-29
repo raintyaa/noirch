@@ -1,15 +1,34 @@
 import { useMemo, useState } from "react";
-import { Bot, Check, Copy, FileCode2, ListTree, Play, Plus, Settings2, Square } from "lucide-react";
+import {
+  ArrowUp,
+  Bot,
+  Check,
+  Copy,
+  FileCode2,
+  Folder,
+  FolderGit2,
+  GitCompareArrows,
+  ListTree,
+  Play,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Square,
+} from "lucide-react";
 import type {
   ArtifactContentResponse,
   ArtifactSummary,
+  GitStatusResponse,
+  ProjectFileContentResponse,
+  ProjectFileEntry,
   TaskResponse,
   WorkspaceResponse,
 } from "../api/types";
+import { DiffViewer } from "./DiffViewer";
 import { ModelPicker } from "./ModelPicker";
 import { StatusBadge } from "./StatusBadge";
 
-export type InspectorTab = "tasks" | "artifacts" | "agents";
+export type InspectorTab = "tasks" | "files" | "artifacts" | "agents";
 
 export interface ChannelArtifactItem extends ArtifactSummary {
   taskId: string;
@@ -27,6 +46,14 @@ export interface InspectorPanelProps {
   artifacts: ChannelArtifactItem[];
   selectedArtifact: SelectedArtifactState | null;
   loadingArtifact: boolean;
+  currentFilesPath: string;
+  projectFiles: ProjectFileEntry[];
+  selectedProjectFile: ProjectFileContentResponse | null;
+  loadingProjectFile: boolean;
+  gitStatus: GitStatusResponse | null;
+  onBrowseFiles: (path: string) => Promise<void>;
+  onOpenProjectFile: (path: string) => Promise<void>;
+  onRefreshGit: () => Promise<void>;
   onResumeTask: (taskId: string) => Promise<void>;
   onCancelTask: (taskId: string) => Promise<void>;
   onOpenArtifact: (taskId: string, filename: string) => Promise<void>;
@@ -44,9 +71,8 @@ function buildTaskTree(tasks: TaskResponse[]): OrderedTask[] {
   const knownIds = new Set(tasks.map((t) => t.id));
 
   for (const task of tasks) {
-    const key = task.parent_task_id && knownIds.has(task.parent_task_id)
-      ? task.parent_task_id
-      : null;
+    const key =
+      task.parent_task_id && knownIds.has(task.parent_task_id) ? task.parent_task_id : null;
     const list = byParent.get(key) ?? [];
     list.push(task);
     byParent.set(key, list);
@@ -71,6 +97,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / 1024).toFixed(1)} KB`;
 }
 
+function parentPath(relPath: string): string {
+  if (!relPath || relPath === ".") {
+    return ".";
+  }
+  const parts = relPath.split("/").filter(Boolean);
+  parts.pop();
+  return parts.length > 0 ? parts.join("/") : ".";
+}
+
 function canResume(status: string): boolean {
   return status === "paused" || status === "waiting_approval";
 }
@@ -91,6 +126,14 @@ export function InspectorPanel({
   artifacts,
   selectedArtifact,
   loadingArtifact,
+  currentFilesPath,
+  projectFiles,
+  selectedProjectFile,
+  loadingProjectFile,
+  gitStatus,
+  onBrowseFiles,
+  onOpenProjectFile,
+  onRefreshGit,
   onResumeTask,
   onCancelTask,
   onOpenArtifact,
@@ -100,6 +143,7 @@ export function InspectorPanel({
   const [activeTab, setActiveTab] = useState<InspectorTab>("tasks");
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [showGitChanges, setShowGitChanges] = useState(false);
 
   const orderedTasks = useMemo(() => buildTaskTree(tasks), [tasks]);
 
@@ -112,13 +156,10 @@ export function InspectorPanel({
     }
   };
 
-  const handleCopyArtifact = async () => {
-    if (!selectedArtifact) {
-      return;
-    }
+  const handleCopyText = async (text: string) => {
     try {
       if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-        await navigator.clipboard.writeText(selectedArtifact.artifact.content);
+        await navigator.clipboard.writeText(text);
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1500);
       }
@@ -127,9 +168,15 @@ export function InspectorPanel({
     }
   };
 
+  const handleSelectFilesTab = () => {
+    setActiveTab("files");
+    void onBrowseFiles(currentFilesPath || ".");
+    void onRefreshGit();
+  };
+
   return (
     <aside className="inspector" aria-label="Workspace inspector">
-      <div className="inspector-tabs" role="tablist">
+      <div className="inspector-tabs inspector-tabs--four" role="tablist">
         <button
           type="button"
           role="tab"
@@ -139,6 +186,16 @@ export function InspectorPanel({
         >
           <ListTree size={13} aria-hidden="true" />
           <span>Tasks</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "files"}
+          className={`inspector-tab ${activeTab === "files" ? "inspector-tab--active" : ""}`}
+          onClick={handleSelectFilesTab}
+        >
+          <FolderGit2 size={13} aria-hidden="true" />
+          <span>Files</span>
         </button>
         <button
           type="button"
@@ -223,12 +280,131 @@ export function InspectorPanel({
           </>
         )}
 
+        {activeTab === "files" && (
+          <div className="file-browser">
+            <div className="file-browser-bar">
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="Go up directory"
+                disabled={currentFilesPath === "." || showGitChanges}
+                onClick={() => void onBrowseFiles(parentPath(currentFilesPath))}
+              >
+                <ArrowUp size={12} />
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${showGitChanges ? "btn-primary" : ""}`}
+                onClick={() => {
+                  const next = !showGitChanges;
+                  setShowGitChanges(next);
+                  if (next) {
+                    void onRefreshGit();
+                  }
+                }}
+              >
+                <GitCompareArrows size={12} aria-hidden="true" />
+                <span>Git Changes</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="Refresh files"
+                onClick={() => {
+                  if (showGitChanges) {
+                    void onRefreshGit();
+                  } else {
+                    void onBrowseFiles(currentFilesPath || ".");
+                  }
+                }}
+              >
+                <RefreshCw size={12} />
+              </button>
+            </div>
+
+            {showGitChanges ? (
+              <div className="git-changes-view">
+                {!gitStatus ? (
+                  <p className="muted-note">Loading git status...</p>
+                ) : (
+                  <>
+                    <pre className="artifact-code">{gitStatus.status}</pre>
+                    {gitStatus.diff ? (
+                      <DiffViewer diff={gitStatus.diff} />
+                    ) : (
+                      <p className="muted-note">No uncommitted unified diff.</p>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="file-breadcrumb" title={currentFilesPath}>
+                  /{currentFilesPath === "." ? "" : currentFilesPath}
+                </div>
+                {projectFiles.length === 0 ? (
+                  <p className="muted-note">Empty folder.</p>
+                ) : (
+                  <div className="file-list">
+                    {projectFiles.map((entry) => {
+                      const active = selectedProjectFile?.path === entry.path;
+                      return (
+                        <button
+                          key={entry.path}
+                          type="button"
+                          className={`artifact-item ${active ? "artifact-item--active" : ""}`}
+                          onClick={() => {
+                            if (entry.kind === "dir") {
+                              void onBrowseFiles(entry.path);
+                            } else {
+                              void onOpenProjectFile(entry.path);
+                            }
+                          }}
+                        >
+                          <span className="file-item-label">
+                            {entry.kind === "dir" ? (
+                              <Folder size={13} color="#60a5fa" aria-hidden="true" />
+                            ) : (
+                              <FileCode2 size={13} color="#9aa4b8" aria-hidden="true" />
+                            )}
+                            <span className="artifact-item-name">{entry.name}</span>
+                          </span>
+                          <span className="artifact-item-size">
+                            {entry.kind === "dir" ? "dir" : formatBytes(entry.size_bytes)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {loadingProjectFile && <p className="muted-note">Loading file...</p>}
+
+                {selectedProjectFile && !loadingProjectFile && (
+                  <div className="artifact-viewer">
+                    <div className="artifact-viewer-header">
+                      <span title={selectedProjectFile.path}>{selectedProjectFile.path}</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void handleCopyText(selectedProjectFile.content)}
+                      >
+                        {copied ? <Check size={12} /> : <Copy size={12} />}
+                        <span>{copied ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                    <pre className="artifact-code">{selectedProjectFile.content}</pre>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
         {activeTab === "artifacts" && (
           <>
             {artifacts.length === 0 ? (
-              <p className="muted-note">
-                No approved artifacts saved yet for this channel.
-              </p>
+              <p className="muted-note">No approved artifacts saved yet for this channel.</p>
             ) : (
               artifacts.map((item) => {
                 const isSelected =
@@ -259,7 +435,7 @@ export function InspectorPanel({
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => void handleCopyArtifact()}
+                    onClick={() => void handleCopyText(selectedArtifact.artifact.content)}
                   >
                     {copied ? <Check size={12} /> : <Copy size={12} />}
                     <span>{copied ? "Copied" : "Copy"}</span>
@@ -301,9 +477,7 @@ export function InspectorPanel({
                     <div className="agent-card-top">
                       <span className="agent-name">{agent.name}</span>
                       <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                        {agent.id === workspace.lead_agent_id && (
-                          <StatusBadge status="lead" />
-                        )}
+                        {agent.id === workspace.lead_agent_id && <StatusBadge status="lead" />}
                         <button
                           type="button"
                           className="btn btn-sm"
@@ -334,6 +508,14 @@ export function InspectorPanel({
                   <div className="policy-row">
                     <span>Approval gates</span>
                     <span>{workspace.approval_on.join(", ") || "none"}</span>
+                  </div>
+                  <div className="policy-row">
+                    <span>Coding tools</span>
+                    <span>
+                      {workspace.tools?.enabled
+                        ? `write:${workspace.tools.file_write} / shell:${workspace.tools.shell_exec}`
+                        : "disabled"}
+                    </span>
                   </div>
                   <div className="policy-row">
                     <span>Max turns / task</span>

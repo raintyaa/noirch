@@ -183,4 +183,45 @@ describe("NoirchClient", () => {
     expect((fetchMock.mock.calls[4] as [string, RequestInit])[1].method).toBe("DELETE");
     expect((fetchMock.mock.calls[5] as [string, RequestInit])[1].method).toBe("PUT");
   });
+
+  it("fetches project files, file content, git status, and channel events", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ path: "src", entries: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ path: "src/app.py", content: "x = 1", truncated: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, status: "## main", diff: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const client = new NoirchClient("http://127.0.0.1:8765", "tok");
+    expect((await client.listProjectFiles("src")).path).toBe("src");
+    expect((await client.readProjectFile("src/app.py")).content).toBe("x = 1");
+    expect((await client.getGitStatus()).status).toBe("## main");
+    expect(await client.listChannelEvents("ch-1")).toEqual([]);
+    expect((fetchMock.mock.calls[0] as [string, RequestInit])[0]).toContain(
+      "/api/workspace/files?path=src",
+    );
+    expect((fetchMock.mock.calls[3] as [string, RequestInit])[0]).toContain(
+      "/api/channels/ch-1/events",
+    );
+  });
 });

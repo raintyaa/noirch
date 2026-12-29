@@ -13,9 +13,13 @@ import type {
   BackendConnection,
   ChannelSummary,
   CreateAgentRequest,
+  EventEnvelope,
+  GitStatusResponse,
   InitWorkspaceRequest,
   InspectWorkspaceResponse,
   MessageResponse,
+  ProjectFileContentResponse,
+  ProjectFileEntry,
   RecentWorkspace,
   RespondApprovalRequest,
   TaskResponse,
@@ -80,6 +84,13 @@ export function App({
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
+  const [channelEvents, setChannelEvents] = useState<EventEnvelope[]>([]);
+  const [currentFilesPath, setCurrentFilesPath] = useState(".");
+  const [projectFiles, setProjectFiles] = useState<ProjectFileEntry[]>([]);
+  const [selectedProjectFile, setSelectedProjectFile] =
+    useState<ProjectFileContentResponse | null>(null);
+  const [loadingProjectFile, setLoadingProjectFile] = useState(false);
+  const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
@@ -111,10 +122,11 @@ export function App({
 
   const loadChannelDetails = useCallback(
     async (activeClient: NoirchClient, channelId: string) => {
-      const [transcriptRes, tasksRes, approvalsRes] = await Promise.all([
+      const [transcriptRes, tasksRes, approvalsRes, eventsRes] = await Promise.all([
         activeClient.getTranscript(channelId),
         activeClient.listTasks(channelId),
         activeClient.listPendingApprovals(channelId),
+        activeClient.listChannelEvents(channelId).catch(() => [] as EventEnvelope[]),
       ]);
 
       if (selectedChannelRef.current !== channelId) {
@@ -124,6 +136,7 @@ export function App({
       setMessages(transcriptRes);
       setTasks(tasksRes);
       setApprovals(approvalsRes);
+      setChannelEvents(eventsRes);
 
       const artifactLists = await Promise.all(
         tasksRes.map(async (task) => {
@@ -175,6 +188,7 @@ export function App({
           setMessages([]);
           setTasks([]);
           setApprovals([]);
+          setChannelEvents([]);
           setArtifacts([]);
           setSelectedArtifact(null);
         }
@@ -206,8 +220,13 @@ export function App({
       setMessages([]);
       setTasks([]);
       setApprovals([]);
+      setChannelEvents([]);
       setArtifacts([]);
       setSelectedArtifact(null);
+      setCurrentFilesPath(".");
+      setProjectFiles([]);
+      setSelectedProjectFile(null);
+      setGitStatus(null);
       setAvailableModels([]);
       setModelsError(null);
       return;
@@ -323,7 +342,12 @@ export function App({
       setMessages([]);
       setTasks([]);
       setApprovals([]);
+      setChannelEvents([]);
       setArtifacts([]);
+      setCurrentFilesPath(".");
+      setProjectFiles([]);
+      setSelectedProjectFile(null);
+      setGitStatus(null);
       setWorkspaceModalOpen(false);
       setBanner({
         tone: "success",
@@ -392,6 +416,61 @@ export function App({
       });
     } finally {
       setCheckingModels(false);
+    }
+  }, [client]);
+
+  const handleBrowseFiles = useCallback(
+    async (path: string) => {
+      if (!client) {
+        return;
+      }
+      try {
+        const res = await client.listProjectFiles(path);
+        setCurrentFilesPath(res.path);
+        setProjectFiles(res.entries);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to list project files.",
+        });
+      }
+    },
+    [client],
+  );
+
+  const handleOpenProjectFile = useCallback(
+    async (path: string) => {
+      if (!client) {
+        return;
+      }
+      setLoadingProjectFile(true);
+      try {
+        const res = await client.readProjectFile(path);
+        setSelectedProjectFile(res);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to open project file.",
+        });
+      } finally {
+        setLoadingProjectFile(false);
+      }
+    },
+    [client],
+  );
+
+  const handleRefreshGit = useCallback(async () => {
+    if (!client) {
+      return;
+    }
+    try {
+      const res = await client.getGitStatus();
+      setGitStatus(res);
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to inspect git status.",
+      });
     }
   }, [client]);
 
@@ -640,6 +719,7 @@ export function App({
           <TranscriptView
             messages={messages}
             approvals={approvals}
+            events={channelEvents}
             hasChannel={Boolean(activeChannel)}
             onRespondApproval={handleRespondApproval}
           />
@@ -663,6 +743,14 @@ export function App({
           artifacts={artifacts}
           selectedArtifact={selectedArtifact}
           loadingArtifact={loadingArtifact}
+          currentFilesPath={currentFilesPath}
+          projectFiles={projectFiles}
+          selectedProjectFile={selectedProjectFile}
+          loadingProjectFile={loadingProjectFile}
+          gitStatus={gitStatus}
+          onBrowseFiles={handleBrowseFiles}
+          onOpenProjectFile={handleOpenProjectFile}
+          onRefreshGit={handleRefreshGit}
           onResumeTask={handleResumeTask}
           onCancelTask={handleCancelTask}
           onOpenArtifact={handleOpenArtifact}

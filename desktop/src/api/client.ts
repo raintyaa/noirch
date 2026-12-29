@@ -8,12 +8,16 @@ import type {
   ChannelSummary,
   CreateAgentRequest,
   CreateTaskResponse,
+  EventEnvelope,
+  GitStatusResponse,
   HealthResponse,
   InitWorkspaceRequest,
   InspectWorkspaceResponse,
   MessageResponse,
   ModelCatalogResponse,
   ModelCheckResponse,
+  ProjectFileContentResponse,
+  ProjectFilesResponse,
   RecentWorkspace,
   RespondApprovalRequest,
   RespondApprovalResponse,
@@ -137,6 +141,31 @@ export class NoirchClient {
 
   updateWorkspaceSettings(payload: UpdateWorkspaceSettingsRequest): Promise<WorkspaceResponse> {
     return this.request<WorkspaceResponse>("PUT", "/api/workspace/settings", payload);
+  }
+
+  listProjectFiles(path = "."): Promise<ProjectFilesResponse> {
+    return this.request<ProjectFilesResponse>(
+      "GET",
+      `/api/workspace/files?path=${encodeURIComponent(path)}`,
+    );
+  }
+
+  readProjectFile(path: string): Promise<ProjectFileContentResponse> {
+    return this.request<ProjectFileContentResponse>(
+      "GET",
+      `/api/workspace/file?path=${encodeURIComponent(path)}`,
+    );
+  }
+
+  getGitStatus(): Promise<GitStatusResponse> {
+    return this.request<GitStatusResponse>("GET", "/api/workspace/git");
+  }
+
+  listChannelEvents(channelId: string): Promise<EventEnvelope[]> {
+    return this.request<EventEnvelope[]>(
+      "GET",
+      `/api/channels/${encodeURIComponent(channelId)}/events`,
+    );
   }
 
   listChannels(): Promise<ChannelSummary[]> {
