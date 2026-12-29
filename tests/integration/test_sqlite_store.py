@@ -13,7 +13,7 @@ from noirch.domain.models import (
     AuthorKind,
     TaskStatus,
 )
-from noirch.store.db import initialize_database, open_database
+from noirch.store.db import SCHEMA_VERSION, initialize_database, open_database
 from noirch.store.repository import StateRepository
 
 NOW = "2026-12-20T12:00:00+00:00"
@@ -35,11 +35,11 @@ def test_pragmas_and_schema_version_are_enforced(tmp_path: Path) -> None:
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         assert journal_mode == "wal"
         assert fk_enabled == 1
-        assert version == 1
+        assert version == SCHEMA_VERSION
 
         # Calling initialize_database again must be idempotent.
         initialize_database(conn)
-        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version").fetchone()[0]) == SCHEMA_VERSION
     finally:
         conn.close()
 

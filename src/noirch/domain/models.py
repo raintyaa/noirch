@@ -108,6 +108,7 @@ class Task:
     isolation_path: str | None
     created_at: str
     updated_at: str
+    model_override: str | None = None
 
 
 @dataclass(frozen=True)

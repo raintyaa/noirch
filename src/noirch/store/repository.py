@@ -41,6 +41,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
     parent = row["parent_task_id"]
     last_error = row["last_error"]
     isolation_path = row["isolation_path"]
+    model_override = row["model_override"] if "model_override" in row.keys() else None
     return Task(
         id=str(row["id"]),
         channel_id=str(row["channel_id"]),
@@ -54,6 +55,7 @@ def _row_to_task(row: sqlite3.Row) -> Task:
         isolation_path=str(isolation_path) if isolation_path is not None else None,
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
+        model_override=str(model_override) if model_override is not None else None,
     )
 
 
@@ -148,6 +150,7 @@ class StateRepository:
         command_id: str,
         isolation_path: str | None,
         now: str,
+        model_override: str | None = None,
     ) -> tuple[Channel, Task, Message]:
         """Create a channel, root task, and initial human message atomically.
 
@@ -185,9 +188,9 @@ class StateRepository:
                 INSERT INTO tasks (
                     id, channel_id, parent_task_id, owner_agent_id, status,
                     turn_count, hop_count, attempts, last_error, isolation_path,
-                    created_at, updated_at
+                    model_override, created_at, updated_at
                 )
-                VALUES (?, ?, NULL, ?, ?, 0, 0, 0, NULL, ?, ?, ?)
+                VALUES (?, ?, NULL, ?, ?, 0, 0, 0, NULL, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
@@ -195,6 +198,7 @@ class StateRepository:
                     owner_agent_id,
                     TaskStatus.QUEUED.value,
                     isolation_path,
+                    model_override,
                     now,
                     now,
                 ),
@@ -217,16 +221,19 @@ class StateRepository:
                     now,
                 ),
             )
+            event_payload: dict[str, object] = {
+                "workspace_name": workspace_name,
+                "owner_agent_id": owner_agent_id,
+                "command_id": command_id,
+            }
+            if model_override is not None:
+                event_payload["model_override"] = model_override
             _insert_event(
                 cursor,
                 channel_id=channel_id,
                 task_id=task_id,
                 event_type="task_created",
-                payload={
-                    "workspace_name": workspace_name,
-                    "owner_agent_id": owner_agent_id,
-                    "command_id": command_id,
-                },
+                payload=event_payload,
                 created_at=now,
             )
 

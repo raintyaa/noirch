@@ -154,6 +154,7 @@ class OrchestrationLoop:
         request_text: str,
         *,
         command_id: str | None = None,
+        model_override: str | None = None,
     ) -> tuple[Channel, Task]:
         """Reconcile interrupted state and create a channel + root task."""
         now = self._now_fn()
@@ -168,6 +169,9 @@ class OrchestrationLoop:
         root_task_id = f"task-{self._id_fn()}"
         message_id = f"msg-{self._id_fn()}"
         effective_command_id = command_id if command_id is not None else f"cmd-{self._id_fn()}"
+        normalized_override = (
+            model_override.strip() if model_override and model_override.strip() else None
+        )
 
         channel, root_task, _ = self._repo.create_channel_with_root_task(
             channel_id=channel_id,
@@ -179,6 +183,7 @@ class OrchestrationLoop:
             human_content=route.cleaned_content,
             command_id=effective_command_id,
             isolation_path=f"outputs/{root_task_id}",
+            model_override=normalized_override,
             now=now,
         )
         self._emit(
@@ -204,10 +209,15 @@ class OrchestrationLoop:
         request_text: str,
         *,
         command_id: str | None = None,
+        model_override: str | None = None,
         cancel_event: asyncio.Event | None = None,
     ) -> RunOutcome:
         """Create a new channel and root task for a human request and run it."""
-        channel, root_task = self.create_request(request_text, command_id=command_id)
+        channel, root_task = self.create_request(
+            request_text,
+            command_id=command_id,
+            model_override=model_override,
+        )
         return await self.run_channel(channel.id, root_task.id, cancel_event=cancel_event)
 
     async def resume_task(

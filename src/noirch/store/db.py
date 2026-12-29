@@ -7,7 +7,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA_V1_SQL = """
 CREATE TABLE channels (
@@ -29,6 +29,7 @@ CREATE TABLE tasks (
     attempts INTEGER NOT NULL DEFAULT 0,
     last_error TEXT,
     isolation_path TEXT,
+    model_override TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -127,6 +128,10 @@ def initialize_database(conn: sqlite3.Connection) -> None:
         with immediate_transaction(conn) as cursor:
             for statement in _split_sql_statements(_SCHEMA_V1_SQL):
                 cursor.execute(statement)
+            cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    elif current_version == 1:
+        with immediate_transaction(conn) as cursor:
+            cursor.execute("ALTER TABLE tasks ADD COLUMN model_override TEXT")
             cursor.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
 

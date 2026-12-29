@@ -149,12 +149,13 @@ def build_context_packet(
     if len(user_prompt) > user_budget:
         user_prompt = _truncate_text(user_prompt, user_budget)
 
+    effective_model = task.model_override if task.model_override else agent.model
     char_count = len(system_prompt) + len(user_prompt)
     return ContextPacket(
         channel_id=channel.id,
         task_id=task.id,
         agent_id=agent.id,
-        model=agent.model,
+        model=effective_model,
         system_prompt=system_prompt,
         user_prompt=user_prompt,
         char_count=char_count,
