@@ -12,6 +12,22 @@ from noirch.domain.models import AgentAction
 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\r?\n(.*?)\r?\n```\s*$", re.DOTALL | re.IGNORECASE)
 
+KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "list_dir",
+        "read_file",
+        "find_files",
+        "grep_search",
+        "git_status",
+        "git_diff",
+        "write_file",
+        "edit_file",
+        "delete_file",
+        "run_command",
+    }
+)
+MAX_TOOL_CALLS_PER_STEP = 8
+
 
 class AgentOutputError(ValueError):
     """Raised when raw agent output cannot be parsed or fails contract checks."""
@@ -48,6 +64,24 @@ class ArtifactOutput(BaseModel):
         return value
 
 
+class ToolCallOutput(BaseModel):
+    """A structured tool invocation requested inside an `action: "tool"` turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    args: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("tool")
+    @classmethod
+    def validate_known_tool(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned not in KNOWN_TOOL_NAMES:
+            allowed = ", ".join(sorted(KNOWN_TOOL_NAMES))
+            raise ValueError(f"Unknown tool '{value}'. Allowed tools: {allowed}.")
+        return cleaned
+
+
 class AgentOutput(BaseModel):
     """Strict JSON contract required from every agent turn."""
 
@@ -57,6 +91,7 @@ class AgentOutput(BaseModel):
     action: AgentAction
     target: str | None = None
     artifacts: list[ArtifactOutput] = Field(default_factory=list)
+    tool_calls: list[ToolCallOutput] = Field(default_factory=list)
 
     @field_validator("reply")
     @classmethod
@@ -74,14 +109,29 @@ class AgentOutput(BaseModel):
 
     @model_validator(mode="after")
     def validate_action_fields(self) -> AgentOutput:
+        if self.action is AgentAction.TOOL:
+            if not self.tool_calls:
+                raise ValueError("'tool_calls' must contain at least 1 call when action is 'tool'.")
+            if len(self.tool_calls) > MAX_TOOL_CALLS_PER_STEP:
+                raise ValueError(
+                    f"'tool_calls' must not exceed {MAX_TOOL_CALLS_PER_STEP} calls per step."
+                )
+            if self.target is not None:
+                raise ValueError("'target' must be null/omitted when action is 'tool'.")
+            if self.artifacts:
+                raise ValueError("'artifacts' must be empty when action is 'tool'.")
+            return self
+
+        if self.tool_calls:
+            raise ValueError("'tool_calls' must be empty unless action is 'tool'.")
+
         if self.action in {AgentAction.ASSIGN, AgentAction.TRANSFER}:
             if self.target is None:
                 raise ValueError(f"'target' is required when action is '{self.action.value}'.")
             if self.artifacts:
                 raise ValueError(f"'artifacts' must be empty when action is '{self.action.value}'.")
-        elif self.action is AgentAction.FINAL:
-            if self.target is not None:
-                raise ValueError("'target' must be null/omitted when action is 'final'.")
+        elif self.action is AgentAction.FINAL and self.target is not None:
+            raise ValueError("'target' must be null/omitted when action is 'final'.")
         return self
 
 

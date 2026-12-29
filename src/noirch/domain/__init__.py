@@ -20,16 +20,27 @@ from noirch.domain.models import (
     Message,
     Task,
     TaskStatus,
+    ToolCategory,
+    ToolPermissionMode,
+    ToolPermissions,
     WorkspaceLimits,
 )
 from noirch.domain.output import (
+    KNOWN_TOOL_NAMES,
+    MAX_TOOL_CALLS_PER_STEP,
     AgentOutput,
     AgentOutputError,
     ArtifactOutput,
+    ToolCallOutput,
     parse_agent_output,
 )
 from noirch.domain.packets import build_context_packet, format_author_label
-from noirch.domain.policy import ApprovalGateDecision, evaluate_approval_gate
+from noirch.domain.policy import (
+    TOOL_CATEGORIES,
+    ApprovalGateDecision,
+    evaluate_approval_gate,
+    evaluate_tool_permission,
+)
 from noirch.domain.routing import (
     AgentRouteDecision,
     HumanRouteResult,
@@ -38,6 +49,9 @@ from noirch.domain.routing import (
 )
 
 __all__ = [
+    "KNOWN_TOOL_NAMES",
+    "MAX_TOOL_CALLS_PER_STEP",
+    "TOOL_CATEGORIES",
     "AgentAction",
     "AgentOutput",
     "AgentOutputError",
@@ -59,10 +73,15 @@ __all__ = [
     "Message",
     "Task",
     "TaskStatus",
+    "ToolCallOutput",
+    "ToolCategory",
+    "ToolPermissionMode",
+    "ToolPermissions",
     "WorkspaceLimits",
     "build_context_packet",
     "check_limits",
     "evaluate_approval_gate",
+    "evaluate_tool_permission",
     "format_author_label",
     "parse_agent_output",
     "route_agent_action",

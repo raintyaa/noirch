@@ -34,6 +34,7 @@ class AgentAction(StrEnum):
     REPLY = "reply"
     TRANSFER = "transfer"
     FINAL = "final"
+    TOOL = "tool"
 
 
 class ApprovalActionKind(StrEnum):
@@ -42,6 +43,35 @@ class ApprovalActionKind(StrEnum):
     FINALIZE = "finalize"
     HANDOFF = "handoff"
     LIMIT_REACHED = "limit_reached"
+    TOOL_EXEC = "tool_exec"
+
+
+class ToolCategory(StrEnum):
+    """Risk classification for native coding harness tools."""
+
+    READ_ONLY = "read_only"
+    FILE_WRITE = "file_write"
+    SHELL_EXEC = "shell_exec"
+
+
+class ToolPermissionMode(StrEnum):
+    """Orchestrator-enforced execution policy per tool category."""
+
+    AUTO = "auto"
+    ASK = "ask"
+    DENY = "deny"
+
+
+@dataclass(frozen=True)
+class ToolPermissions:
+    """Workspace-level permission matrix for the native coding harness."""
+
+    enabled: bool = True
+    read_only: ToolPermissionMode = ToolPermissionMode.AUTO
+    file_write: ToolPermissionMode = ToolPermissionMode.ASK
+    shell_exec: ToolPermissionMode = ToolPermissionMode.ASK
+    max_tool_steps_per_turn: int = 12
+    command_timeout_seconds: int = 60
 
 
 class ApprovalStatus(StrEnum):

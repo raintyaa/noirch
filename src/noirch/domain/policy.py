@@ -5,7 +5,43 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from noirch.domain.guards import LimitCheckResult
-from noirch.domain.models import AgentAction, ApprovalActionKind
+from noirch.domain.models import (
+    AgentAction,
+    ApprovalActionKind,
+    ToolCategory,
+    ToolPermissionMode,
+    ToolPermissions,
+)
+
+TOOL_CATEGORIES: dict[str, ToolCategory] = {
+    "list_dir": ToolCategory.READ_ONLY,
+    "read_file": ToolCategory.READ_ONLY,
+    "find_files": ToolCategory.READ_ONLY,
+    "grep_search": ToolCategory.READ_ONLY,
+    "git_status": ToolCategory.READ_ONLY,
+    "git_diff": ToolCategory.READ_ONLY,
+    "write_file": ToolCategory.FILE_WRITE,
+    "edit_file": ToolCategory.FILE_WRITE,
+    "delete_file": ToolCategory.FILE_WRITE,
+    "run_command": ToolCategory.SHELL_EXEC,
+}
+
+
+def evaluate_tool_permission(
+    tool_name: str,
+    permissions: ToolPermissions,
+) -> ToolPermissionMode:
+    """Resolve the orchestrator-enforced permission mode for a tool call."""
+    if not permissions.enabled:
+        return ToolPermissionMode.DENY
+    category = TOOL_CATEGORIES.get(tool_name)
+    if category is None:
+        return ToolPermissionMode.DENY
+    if category is ToolCategory.READ_ONLY:
+        return permissions.read_only
+    if category is ToolCategory.FILE_WRITE:
+        return permissions.file_write
+    return permissions.shell_exec
 
 
 @dataclass(frozen=True)
