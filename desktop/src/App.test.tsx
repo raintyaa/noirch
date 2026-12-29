@@ -61,6 +61,7 @@ const TASKS: TaskResponse[] = [
     last_error: null,
     created_at: "2026-12-28T08:00:00Z",
     updated_at: "2026-12-28T08:02:00Z",
+    model_override: null,
   },
 ];
 

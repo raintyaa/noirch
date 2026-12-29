@@ -1,0 +1,587 @@
+import { useEffect, useState } from "react";
+import { Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
+import type {
+  AgentDetailResponse,
+  CreateAgentRequest,
+  UpdateAgentRequest,
+  UpdateWorkspaceSettingsRequest,
+  WorkspaceResponse,
+} from "../api/types";
+import { ModelPicker } from "./ModelPicker";
+
+const MAX_PROMPT_CHARS = 20_000;
+
+export interface StudioModalProps {
+  open: boolean;
+  workspace: WorkspaceResponse | null;
+  models: string[];
+  modelsError: string | null;
+  initialAgentId: string | null;
+  onClose: () => void;
+  onRefreshModels: () => Promise<void>;
+  onGetAgentDetail: (agentId: string) => Promise<AgentDetailResponse>;
+  onCreateAgent: (payload: CreateAgentRequest) => Promise<void>;
+  onUpdateAgent: (agentId: string, payload: UpdateAgentRequest) => Promise<void>;
+  onDeleteAgent: (agentId: string) => Promise<void>;
+  onUpdateSettings: (payload: UpdateWorkspaceSettingsRequest) => Promise<void>;
+}
+
+type StudioTab = "agents" | "policy";
+
+export function StudioModal({
+  open,
+  workspace,
+  models,
+  modelsError,
+  initialAgentId,
+  onClose,
+  onRefreshModels,
+  onGetAgentDetail,
+  onCreateAgent,
+  onUpdateAgent,
+  onDeleteAgent,
+  onUpdateSettings,
+}: StudioModalProps) {
+  const [tab, setTab] = useState<StudioTab>("agents");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [isNew, setIsNew] = useState(false);
+
+  const [agentId, setAgentId] = useState("");
+  const [agentName, setAgentName] = useState("");
+  const [agentRole, setAgentRole] = useState("");
+  const [agentModel, setAgentModel] = useState("");
+  const [agentPrompt, setAgentPrompt] = useState("");
+
+  const [wsName, setWsName] = useState("");
+  const [leadAgentId, setLeadAgentId] = useState("");
+  const [gateFinalize, setGateFinalize] = useState(true);
+  const [gateHandoff, setGateHandoff] = useState(false);
+  const [maxTurns, setMaxTurns] = useState(8);
+  const [maxHops, setMaxHops] = useState(4);
+  const [packetBudget, setPacketBudget] = useState(60_000);
+  const [turnTimeout, setTurnTimeout] = useState(120);
+
+  const [busy, setBusy] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !workspace) {
+      return;
+    }
+    setError(null);
+    setTab("agents");
+    setWsName(workspace.name);
+    setLeadAgentId(workspace.lead_agent_id);
+    setGateFinalize(workspace.approval_on.includes("finalize"));
+    setGateHandoff(workspace.approval_on.includes("handoff"));
+    setMaxTurns(workspace.max_turns_per_task);
+    setMaxHops(workspace.max_hops_per_request);
+    setPacketBudget(workspace.packet_char_budget);
+    setTurnTimeout(workspace.turn_timeout_seconds);
+
+    if (initialAgentId === "__new__") {
+      setIsNew(true);
+      setSelectedId(null);
+      setAgentId("");
+      setAgentName("");
+      setAgentRole("");
+      setAgentModel(models[0] ?? workspace.agents[0]?.model ?? "");
+      setAgentPrompt("");
+      return;
+    }
+
+    const fallbackId = initialAgentId ?? workspace.agents[0]?.id ?? null;
+    setIsNew(false);
+    setSelectedId(fallbackId);
+  }, [open, workspace, initialAgentId]);
+
+  useEffect(() => {
+    if (!open || !workspace || isNew || !selectedId) {
+      return;
+    }
+    let active = true;
+    setLoadingDetail(true);
+    setError(null);
+    void onGetAgentDetail(selectedId)
+      .then((detail) => {
+        if (!active) {
+          return;
+        }
+        setAgentId(detail.id);
+        setAgentName(detail.name);
+        setAgentRole(detail.role);
+        setAgentModel(detail.model);
+        setAgentPrompt(detail.system_prompt);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Failed to load agent details.");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoadingDetail(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, workspace, isNew, selectedId, onGetAgentDetail]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, busy, onClose]);
+
+  if (!open || !workspace) {
+    return null;
+  }
+
+  const startNewAgent = () => {
+    setIsNew(true);
+    setSelectedId(null);
+    setAgentId("");
+    setAgentName("");
+    setAgentRole("");
+    setAgentModel(models[0] ?? workspace.agents[0]?.model ?? "");
+    setAgentPrompt("");
+    setError(null);
+  };
+
+  const handleSaveAgent = async () => {
+    if (!agentId.trim() || !agentName.trim() || !agentRole.trim() || !agentModel.trim()) {
+      setError("Agent ID, name, role, and model are required.");
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      if (isNew) {
+        const cleanId = agentId.trim();
+        await onCreateAgent({
+          id: cleanId,
+          name: agentName.trim(),
+          role: agentRole.trim(),
+          model: agentModel.trim(),
+          system_prompt: agentPrompt,
+        });
+        setIsNew(false);
+        setSelectedId(cleanId);
+      } else if (selectedId) {
+        await onUpdateAgent(selectedId, {
+          name: agentName.trim(),
+          role: agentRole.trim(),
+          model: agentModel.trim(),
+          system_prompt: agentPrompt,
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save agent.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAgent = async () => {
+    if (!selectedId || isNew) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onDeleteAgent(selectedId);
+      const next = workspace.agents.find((a) => a.id !== selectedId)?.id ?? null;
+      setSelectedId(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete agent.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async () => {
+    const approvalOn: string[] = [];
+    if (gateFinalize) {
+      approvalOn.push("finalize");
+    }
+    if (gateHandoff) {
+      approvalOn.push("handoff");
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onUpdateSettings({
+        name: wsName.trim(),
+        lead_agent_id: leadAgentId,
+        approval_on: approvalOn,
+        max_turns_per_task: maxTurns,
+        max_hops_per_request: maxHops,
+        packet_char_budget: packetBudget,
+        turn_timeout_seconds: turnTimeout,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save workspace settings.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isLead = !isNew && selectedId === workspace.lead_agent_id;
+  const isLastAgent = workspace.agents.length <= 1;
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="presentation"
+      onClick={() => {
+        if (!busy) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        className="modal-panel studio-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="studio-modal-title"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <div>
+            <h2 id="studio-modal-title" className="modal-title">
+              Agent &amp; Model Studio
+            </h2>
+            <p className="modal-subtitle">
+              Configure agents, Markdown prompts, 9Router model routes, and guardrail limits.
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy}
+              onClick={() => void onRefreshModels()}
+            >
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>Refresh Models</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label="Close studio dialog"
+              disabled={busy}
+              onClick={onClose}
+            >
+              <X size={14} />
+            </button>
+          </div>
+        </div>
+
+        <div className="inspector-tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "agents"}
+            className={`inspector-tab ${tab === "agents" ? "inspector-tab--active" : ""}`}
+            onClick={() => setTab("agents")}
+          >
+            Agents &amp; Prompts
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "policy"}
+            className={`inspector-tab ${tab === "policy" ? "inspector-tab--active" : ""}`}
+            onClick={() => setTab("policy")}
+          >
+            Policy &amp; Limits
+          </button>
+        </div>
+
+        {modelsError && (
+          <div className="banner banner--amber" role="alert">
+            <span>9Router catalog unavailable: {modelsError}. You can still enter a route ID.</span>
+          </div>
+        )}
+
+        {error && (
+          <div className="banner banner--error" role="alert">
+            <span>{error}</span>
+          </div>
+        )}
+
+        {tab === "agents" && (
+          <div className="studio-layout">
+            <div className="studio-agent-list">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={busy}
+                onClick={startNewAgent}
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>Add Agent</span>
+              </button>
+              {workspace.agents.map((agent) => {
+                const active = !isNew && selectedId === agent.id;
+                return (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    className={`channel-item ${active ? "channel-item--active" : ""}`}
+                    onClick={() => {
+                      setIsNew(false);
+                      setSelectedId(agent.id);
+                    }}
+                  >
+                    <div className="channel-item-top">
+                      <span className="agent-name">{agent.name}</span>
+                      {agent.id === workspace.lead_agent_id && (
+                        <span className="status-badge status-badge--blue">lead</span>
+                      )}
+                    </div>
+                    <span className="recent-item-path">@{agent.id}</span>
+                    <span className="agent-model">{agent.model}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="studio-editor">
+              {loadingDetail ? (
+                <p className="muted-note">Loading agent definition...</p>
+              ) : (
+                <>
+                  <div className="template-grid">
+                    <div className="field-group">
+                      <label htmlFor="studio-agent-id">Agent ID</label>
+                      <input
+                        id="studio-agent-id"
+                        className="text-input"
+                        value={agentId}
+                        onChange={(e) => setAgentId(e.target.value)}
+                        placeholder="e.g. coder"
+                        disabled={busy || !isNew}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label htmlFor="studio-agent-name">Display Name</label>
+                      <input
+                        id="studio-agent-name"
+                        className="text-input"
+                        value={agentName}
+                        onChange={(e) => setAgentName(e.target.value)}
+                        placeholder="e.g. Coder"
+                        disabled={busy}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="studio-agent-role">Role</label>
+                    <input
+                      id="studio-agent-role"
+                      className="text-input"
+                      value={agentRole}
+                      onChange={(e) => setAgentRole(e.target.value)}
+                      placeholder="Short description of responsibilities"
+                      disabled={busy}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="studio-agent-model">Model Route (9Router)</label>
+                    <ModelPicker
+                      id="studio-agent-model"
+                      ariaLabel="Agent model"
+                      value={agentModel}
+                      models={models}
+                      disabled={busy}
+                      onChange={setAgentModel}
+                    />
+                  </div>
+
+                  <div className="field-group">
+                    <label htmlFor="studio-agent-prompt">
+                      System Prompt (Markdown) — {agentPrompt.length.toLocaleString()} /{" "}
+                      {MAX_PROMPT_CHARS.toLocaleString()} chars
+                    </label>
+                    <textarea
+                      id="studio-agent-prompt"
+                      className="text-area studio-prompt-area"
+                      value={agentPrompt}
+                      onChange={(e) => setAgentPrompt(e.target.value)}
+                      rows={9}
+                      placeholder="Instructions for this agent..."
+                      disabled={busy}
+                    />
+                  </div>
+
+                  <div className="studio-actions">
+                    {!isNew && selectedId && (
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={busy || isLead || isLastAgent}
+                        title={
+                          isLead
+                            ? "Change lead agent in Policy & Limits before deleting."
+                            : isLastAgent
+                              ? "Workspace must keep at least one agent."
+                              : "Delete agent"
+                        }
+                        onClick={() => void handleDeleteAgent()}
+                      >
+                        <Trash2 size={13} aria-hidden="true" />
+                        <span>Delete Agent</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={busy}
+                      onClick={() => void handleSaveAgent()}
+                    >
+                      <Save size={14} aria-hidden="true" />
+                      <span>{busy ? "Saving..." : isNew ? "Create Agent" : "Save Agent"}</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === "policy" && (
+          <div className="modal-section">
+            <div className="template-grid">
+              <div className="field-group">
+                <label htmlFor="studio-ws-name">Workspace Name</label>
+                <input
+                  id="studio-ws-name"
+                  className="text-input"
+                  value={wsName}
+                  onChange={(e) => setWsName(e.target.value)}
+                  disabled={busy}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-lead-agent">Lead Agent</label>
+                <select
+                  id="studio-lead-agent"
+                  className="text-input"
+                  value={leadAgentId}
+                  onChange={(e) => setLeadAgentId(e.target.value)}
+                  disabled={busy}
+                >
+                  {workspace.agents.map((agent) => (
+                    <option key={agent.id} value={agent.id}>
+                      {agent.name} (@{agent.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="field-group">
+              <label>Human Approval Gates</label>
+              <div className="checkbox-row">
+                <label className="checkbox-item">
+                  <input
+                    type="checkbox"
+                    checked={gateFinalize}
+                    onChange={(e) => setGateFinalize(e.target.checked)}
+                    disabled={busy}
+                  />
+                  <span>finalize (require approval before writing final outputs)</span>
+                </label>
+                <label className="checkbox-item">
+                  <input
+                    type="checkbox"
+                    checked={gateHandoff}
+                    onChange={(e) => setGateHandoff(e.target.checked)}
+                    disabled={busy}
+                  />
+                  <span>handoff (require approval before delegating between agents)</span>
+                </label>
+              </div>
+            </div>
+
+            <div className="template-grid">
+              <div className="field-group">
+                <label htmlFor="studio-max-turns">Max turns / task</label>
+                <input
+                  id="studio-max-turns"
+                  type="number"
+                  min={1}
+                  className="text-input"
+                  value={maxTurns}
+                  onChange={(e) => setMaxTurns(Math.max(1, Number(e.target.value) || 1))}
+                  disabled={busy}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-max-hops">Max hops / request</label>
+                <input
+                  id="studio-max-hops"
+                  type="number"
+                  min={1}
+                  className="text-input"
+                  value={maxHops}
+                  onChange={(e) => setMaxHops(Math.max(1, Number(e.target.value) || 1))}
+                  disabled={busy}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-packet-budget">Packet budget (chars)</label>
+                <input
+                  id="studio-packet-budget"
+                  type="number"
+                  min={1000}
+                  step={1000}
+                  className="text-input"
+                  value={packetBudget}
+                  onChange={(e) => setPacketBudget(Math.max(1000, Number(e.target.value) || 1000))}
+                  disabled={busy}
+                />
+              </div>
+              <div className="field-group">
+                <label htmlFor="studio-turn-timeout">Turn timeout (seconds)</label>
+                <input
+                  id="studio-turn-timeout"
+                  type="number"
+                  min={10}
+                  className="text-input"
+                  value={turnTimeout}
+                  onChange={(e) => setTurnTimeout(Math.max(10, Number(e.target.value) || 10))}
+                  disabled={busy}
+                />
+              </div>
+            </div>
+
+            <div className="studio-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void handleSaveSettings()}
+              >
+                <Save size={14} aria-hidden="true" />
+                <span>{busy ? "Saving..." : "Save Settings"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

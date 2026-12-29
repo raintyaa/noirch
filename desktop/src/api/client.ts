@@ -1,21 +1,26 @@
 import { normalizeBaseUrl } from "./connection";
 import type {
+  AgentDetailResponse,
   ApprovalResponse,
   ArtifactContentResponse,
   ArtifactSummary,
   CancelTaskResponse,
   ChannelSummary,
+  CreateAgentRequest,
   CreateTaskResponse,
   HealthResponse,
   InitWorkspaceRequest,
   InspectWorkspaceResponse,
   MessageResponse,
+  ModelCatalogResponse,
   ModelCheckResponse,
   RecentWorkspace,
   RespondApprovalRequest,
   RespondApprovalResponse,
   ResumeTaskResponse,
   TaskResponse,
+  UpdateAgentRequest,
+  UpdateWorkspaceSettingsRequest,
   WorkspaceResponse,
 } from "./types";
 
@@ -41,7 +46,7 @@ export class NoirchClient {
   }
 
   private async request<T>(
-    method: "GET" | "POST",
+    method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body?: unknown,
   ): Promise<T> {
@@ -100,6 +105,40 @@ export class NoirchClient {
     return this.request<ModelCheckResponse>("POST", "/api/workspace/check");
   }
 
+  listModels(): Promise<ModelCatalogResponse> {
+    return this.request<ModelCatalogResponse>("GET", "/api/models");
+  }
+
+  getAgentDetail(agentId: string): Promise<AgentDetailResponse> {
+    return this.request<AgentDetailResponse>(
+      "GET",
+      `/api/workspace/agents/${encodeURIComponent(agentId)}`,
+    );
+  }
+
+  createAgent(payload: CreateAgentRequest): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("POST", "/api/workspace/agents", payload);
+  }
+
+  updateAgent(agentId: string, payload: UpdateAgentRequest): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>(
+      "PUT",
+      `/api/workspace/agents/${encodeURIComponent(agentId)}`,
+      payload,
+    );
+  }
+
+  deleteAgent(agentId: string): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>(
+      "DELETE",
+      `/api/workspace/agents/${encodeURIComponent(agentId)}`,
+    );
+  }
+
+  updateWorkspaceSettings(payload: UpdateWorkspaceSettingsRequest): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("PUT", "/api/workspace/settings", payload);
+  }
+
   listChannels(): Promise<ChannelSummary[]> {
     return this.request<ChannelSummary[]>("GET", "/api/channels");
   }
@@ -116,8 +155,12 @@ export class NoirchClient {
     return this.request<TaskResponse[]>("GET", `/api/tasks${query}`);
   }
 
-  createTask(request: string): Promise<CreateTaskResponse> {
-    return this.request<CreateTaskResponse>("POST", "/api/tasks", { request });
+  createTask(request: string, modelOverride?: string | null): Promise<CreateTaskResponse> {
+    const cleanedOverride = modelOverride?.trim();
+    const payload = cleanedOverride
+      ? { request, model_override: cleanedOverride }
+      : { request };
+    return this.request<CreateTaskResponse>("POST", "/api/tasks", payload);
   }
 
   resumeTask(taskId: string): Promise<ResumeTaskResponse> {

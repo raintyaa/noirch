@@ -46,6 +46,7 @@ export interface ModelCheckResponse {
 
 export interface CreateTaskRequest {
   request: string;
+  model_override?: string | null;
 }
 
 export interface CreateTaskResponse {
@@ -88,6 +89,7 @@ export interface TaskResponse {
   last_error: string | null;
   created_at: string;
   updated_at: string;
+  model_override: string | null;
 }
 
 export interface MessageResponse {
@@ -175,4 +177,43 @@ export interface InitWorkspaceRequest {
   template: WorkspaceTemplate;
   layout: WorkspaceLayout;
   create_dir?: boolean;
+}
+
+export interface ModelCatalogResponse {
+  models: string[];
+  error: string | null;
+}
+
+export interface AgentDetailResponse {
+  id: string;
+  name: string;
+  role: string;
+  model: string;
+  prompt_file: string;
+  system_prompt: string;
+}
+
+export interface CreateAgentRequest {
+  id: string;
+  name: string;
+  role: string;
+  model: string;
+  system_prompt: string;
+}
+
+export interface UpdateAgentRequest {
+  name?: string | null;
+  role?: string | null;
+  model?: string | null;
+  system_prompt?: string | null;
+}
+
+export interface UpdateWorkspaceSettingsRequest {
+  name?: string | null;
+  lead_agent_id?: string | null;
+  approval_on?: string[] | null;
+  max_turns_per_task?: number | null;
+  max_hops_per_request?: number | null;
+  packet_char_budget?: number | null;
+  turn_timeout_seconds?: number | null;
 }
