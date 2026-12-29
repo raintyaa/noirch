@@ -40,8 +40,48 @@ class ModelCheckResponse(BaseModel):
     error: str | None = None
 
 
+class ModelCatalogResponse(BaseModel):
+    models: list[str]
+    error: str | None = None
+
+
+class AgentDetailResponse(BaseModel):
+    id: str
+    name: str
+    role: str
+    model: str
+    prompt_file: str
+    system_prompt: str
+
+
+class CreateAgentRequest(BaseModel):
+    id: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    system_prompt: str = Field(default="")
+
+
+class UpdateAgentRequest(BaseModel):
+    name: str | None = None
+    role: str | None = None
+    model: str | None = None
+    system_prompt: str | None = None
+
+
+class UpdateWorkspaceSettingsRequest(BaseModel):
+    name: str | None = None
+    lead_agent_id: str | None = None
+    approval_on: list[str] | None = None
+    max_turns_per_task: int | None = Field(default=None, gt=0)
+    max_hops_per_request: int | None = Field(default=None, gt=0)
+    packet_char_budget: int | None = Field(default=None, ge=1000)
+    turn_timeout_seconds: int | None = Field(default=None, gt=0)
+
+
 class CreateTaskRequest(BaseModel):
     request: str = Field(min_length=1)
+    model_override: str | None = None
 
 
 class CreateTaskResponse(BaseModel):
@@ -84,6 +124,7 @@ class TaskResponse(BaseModel):
     last_error: str | None = None
     created_at: str
     updated_at: str
+    model_override: str | None = None
 
 
 class MessageResponse(BaseModel):

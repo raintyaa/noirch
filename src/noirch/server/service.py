@@ -23,6 +23,7 @@ from noirch.domain.packets import format_author_label
 from noirch.runtime.loop import ApprovalDecision, OrchestrationLoop, RunOutcome
 from noirch.runtime.recovery import reconcile_on_startup
 from noirch.server.schemas import (
+    AgentDetailResponse,
     AgentSummary,
     ApprovalResponse,
     ArtifactContentResponse,
@@ -30,6 +31,7 @@ from noirch.server.schemas import (
     ChannelSummary,
     InspectWorkspaceResponse,
     MessageResponse,
+    ModelCatalogResponse,
     ModelCheckResponse,
     RecentWorkspaceResponse,
     TaskResponse,
@@ -37,6 +39,21 @@ from noirch.server.schemas import (
 )
 from noirch.store.db import initialize_database, open_database
 from noirch.store.repository import StateRepository
+from noirch.workspace.editor import (
+    delete_agent as editor_delete_agent,
+)
+from noirch.workspace.editor import (
+    get_agent_detail as editor_get_agent_detail,
+)
+from noirch.workspace.editor import (
+    save_agent as editor_save_agent,
+)
+from noirch.workspace.editor import (
+    update_agent_partial as editor_update_agent_partial,
+)
+from noirch.workspace.editor import (
+    update_workspace_settings as editor_update_workspace_settings,
+)
 from noirch.workspace.isolation import task_output_dir, validate_artifact_filename
 from noirch.workspace.loader import WorkspaceConfig, load_workspace
 from noirch.workspace.manager import (
@@ -71,6 +88,7 @@ def _task_to_response(task: Task) -> TaskResponse:
         last_error=task.last_error,
         created_at=task.created_at,
         updated_at=task.updated_at,
+        model_override=task.model_override,
     )
 
 
@@ -326,9 +344,111 @@ class OrchestratorService:
         missing = sorted(required - available)
         return ModelCheckResponse(ok=len(missing) == 0, missing_models=missing, error=None)
 
-    def start_new_task(self, request_text: str) -> tuple[Channel, Task]:
+    async def list_available_models(self) -> ModelCatalogResponse:
+        try:
+            available = await self._adapter.list_models()
+        except RouterCatalogError as exc:
+            return ModelCatalogResponse(models=[], error=str(exc))
+        if available is None:
+            return ModelCatalogResponse(models=[], error=None)
+        return ModelCatalogResponse(models=sorted(available), error=None)
+
+    def _apply_reloaded_workspace(self, updated: WorkspaceConfig) -> WorkspaceResponse:
+        self._workspace = updated
+        self._agent_names = {agent.id: agent.name for agent in updated.agents}
+        with suppress(OSError):
+            _ = self._recent_store.record(updated)
+        self.notify_events()
+        return self.get_workspace_response()
+
+    def get_agent_detail(self, agent_id: str) -> AgentDetailResponse:
+        detail = editor_get_agent_detail(self._workspace.root_dir, agent_id)
+        return AgentDetailResponse(
+            id=detail.id,
+            name=detail.name,
+            role=detail.role,
+            model=detail.model,
+            prompt_file=detail.prompt_file,
+            system_prompt=detail.system_prompt,
+        )
+
+    def create_agent(
+        self,
+        *,
+        agent_id: str,
+        name: str,
+        role: str,
+        model: str,
+        system_prompt: str,
+    ) -> WorkspaceResponse:
+        updated = editor_save_agent(
+            self._workspace.root_dir,
+            agent_id=agent_id,
+            name=name,
+            role=role,
+            model=model,
+            system_prompt=system_prompt,
+            is_new=True,
+        )
+        return self._apply_reloaded_workspace(updated)
+
+    def update_agent(
+        self,
+        agent_id: str,
+        *,
+        name: str | None = None,
+        role: str | None = None,
+        model: str | None = None,
+        system_prompt: str | None = None,
+    ) -> WorkspaceResponse:
+        updated = editor_update_agent_partial(
+            self._workspace.root_dir,
+            agent_id,
+            name=name,
+            role=role,
+            model=model,
+            system_prompt=system_prompt,
+        )
+        return self._apply_reloaded_workspace(updated)
+
+    def delete_agent(self, agent_id: str) -> WorkspaceResponse:
+        updated = editor_delete_agent(self._workspace.root_dir, agent_id)
+        return self._apply_reloaded_workspace(updated)
+
+    def update_workspace_settings(
+        self,
+        *,
+        name: str | None = None,
+        lead_agent_id: str | None = None,
+        approval_on: list[str] | None = None,
+        max_turns_per_task: int | None = None,
+        max_hops_per_request: int | None = None,
+        packet_char_budget: int | None = None,
+        turn_timeout_seconds: int | None = None,
+    ) -> WorkspaceResponse:
+        updated = editor_update_workspace_settings(
+            self._workspace.root_dir,
+            name=name,
+            lead_agent=lead_agent_id,
+            approval_on=approval_on,
+            max_turns_per_task=max_turns_per_task,
+            max_hops_per_request=max_hops_per_request,
+            packet_char_budget=packet_char_budget,
+            turn_timeout_seconds=turn_timeout_seconds,
+        )
+        return self._apply_reloaded_workspace(updated)
+
+    def start_new_task(
+        self,
+        request_text: str,
+        *,
+        model_override: str | None = None,
+    ) -> tuple[Channel, Task]:
         orch = self._build_loop()
-        channel, root_task = orch.create_request(request_text)
+        channel, root_task = orch.create_request(
+            request_text,
+            model_override=model_override,
+        )
         self._spawn_runner(channel.id, root_task.id)
         return channel, root_task
 

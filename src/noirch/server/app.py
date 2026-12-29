@@ -15,11 +15,13 @@ from noirch import __version__
 from noirch.adapters.base import WorkerAdapter
 from noirch.runtime.loop import ApprovalDecision
 from noirch.server.schemas import (
+    AgentDetailResponse,
     ApprovalResponse,
     ArtifactContentResponse,
     ArtifactSummary,
     CancelTaskResponse,
     ChannelSummary,
+    CreateAgentRequest,
     CreateTaskRequest,
     CreateTaskResponse,
     HealthResponse,
@@ -27,6 +29,7 @@ from noirch.server.schemas import (
     InspectWorkspaceRequest,
     InspectWorkspaceResponse,
     MessageResponse,
+    ModelCatalogResponse,
     ModelCheckResponse,
     OpenWorkspaceRequest,
     RecentWorkspaceResponse,
@@ -34,6 +37,8 @@ from noirch.server.schemas import (
     RespondApprovalResponse,
     ResumeTaskResponse,
     TaskResponse,
+    UpdateAgentRequest,
+    UpdateWorkspaceSettingsRequest,
     WorkspaceResponse,
 )
 from noirch.server.security import (
@@ -102,7 +107,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origin_regex=ALLOWED_ORIGIN_REGEX,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type"],
         allow_credentials=False,
     )
@@ -149,6 +154,75 @@ def create_app(
     async def check_workspace_models() -> ModelCheckResponse:
         return await service.check_models()
 
+    @app.get("/api/models", response_model=ModelCatalogResponse)
+    async def list_models() -> ModelCatalogResponse:
+        return await service.list_available_models()
+
+    @app.get("/api/workspace/agents/{agent_id}", response_model=AgentDetailResponse)
+    async def get_agent_detail(agent_id: str) -> AgentDetailResponse:
+        try:
+            return service.get_agent_detail(agent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WorkspaceLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/workspace/agents", response_model=WorkspaceResponse, status_code=201)
+    async def create_agent(body: CreateAgentRequest) -> WorkspaceResponse:
+        try:
+            return service.create_agent(
+                agent_id=body.id,
+                name=body.name,
+                role=body.role,
+                model=body.model,
+                system_prompt=body.system_prompt,
+            )
+        except FileExistsError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except WorkspaceLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/workspace/agents/{agent_id}", response_model=WorkspaceResponse)
+    async def update_agent(agent_id: str, body: UpdateAgentRequest) -> WorkspaceResponse:
+        try:
+            return service.update_agent(
+                agent_id,
+                name=body.name,
+                role=body.role,
+                model=body.model,
+                system_prompt=body.system_prompt,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WorkspaceLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.delete("/api/workspace/agents/{agent_id}", response_model=WorkspaceResponse)
+    async def delete_agent(agent_id: str) -> WorkspaceResponse:
+        try:
+            return service.delete_agent(agent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except WorkspaceLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.put("/api/workspace/settings", response_model=WorkspaceResponse)
+    async def update_workspace_settings(
+        body: UpdateWorkspaceSettingsRequest,
+    ) -> WorkspaceResponse:
+        try:
+            return service.update_workspace_settings(
+                name=body.name,
+                lead_agent_id=body.lead_agent_id,
+                approval_on=body.approval_on,
+                max_turns_per_task=body.max_turns_per_task,
+                max_hops_per_request=body.max_hops_per_request,
+                packet_char_budget=body.packet_char_budget,
+                turn_timeout_seconds=body.turn_timeout_seconds,
+            )
+        except WorkspaceLoadError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.get("/api/channels", response_model=list[ChannelSummary])
     async def list_channels() -> list[ChannelSummary]:
         return service.list_channels()
@@ -174,7 +248,10 @@ def create_app(
         cleaned = body.request.strip()
         if not cleaned:
             raise HTTPException(status_code=400, detail="Request text must not be empty.")
-        channel, root_task = service.start_new_task(cleaned)
+        channel, root_task = service.start_new_task(
+            cleaned,
+            model_override=body.model_override,
+        )
         return CreateTaskResponse(
             channel_id=channel.id,
             root_task_id=root_task.id,
