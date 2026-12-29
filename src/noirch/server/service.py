@@ -29,16 +29,31 @@ from noirch.server.schemas import (
     ArtifactContentResponse,
     ArtifactSummary,
     ChannelSummary,
+    EventEnvelopeResponse,
+    GitStatusResponse,
     InspectWorkspaceResponse,
     MessageResponse,
     ModelCatalogResponse,
     ModelCheckResponse,
+    ProjectFileContentResponse,
+    ProjectFileEntryResponse,
+    ProjectFilesResponse,
     RecentWorkspaceResponse,
     TaskResponse,
+    ToolPermissionsSchema,
     WorkspaceResponse,
 )
 from noirch.store.db import initialize_database, open_database
 from noirch.store.repository import StateRepository
+from noirch.tools import (
+    ToolExecutionError,
+    list_directory_entries,
+    resolve_workspace_path,
+    run_git_diff,
+    run_git_status,
+    to_posix_rel,
+    truncate_output,
+)
 from noirch.workspace.editor import (
     delete_agent as editor_delete_agent,
 )
@@ -331,6 +346,14 @@ class OrchestratorService:
             agents=[
                 AgentSummary(id=a.id, name=a.name, role=a.role, model=a.model) for a in ws.agents
             ],
+            tools=ToolPermissionsSchema(
+                enabled=ws.tools.enabled,
+                read_only=ws.tools.read_only.value,
+                file_write=ws.tools.file_write.value,
+                shell_exec=ws.tools.shell_exec.value,
+                max_tool_steps_per_turn=ws.tools.max_tool_steps_per_turn,
+                command_timeout_seconds=ws.tools.command_timeout_seconds,
+            ),
         )
 
     async def check_models(self) -> ModelCheckResponse:
@@ -425,6 +448,12 @@ class OrchestratorService:
         max_hops_per_request: int | None = None,
         packet_char_budget: int | None = None,
         turn_timeout_seconds: int | None = None,
+        tools_enabled: bool | None = None,
+        tools_read_only: str | None = None,
+        tools_file_write: str | None = None,
+        tools_shell_exec: str | None = None,
+        max_tool_steps_per_turn: int | None = None,
+        command_timeout_seconds: int | None = None,
     ) -> WorkspaceResponse:
         updated = editor_update_workspace_settings(
             self._workspace.root_dir,
@@ -435,8 +464,79 @@ class OrchestratorService:
             max_hops_per_request=max_hops_per_request,
             packet_char_budget=packet_char_budget,
             turn_timeout_seconds=turn_timeout_seconds,
+            tools_enabled=tools_enabled,
+            tools_read_only=tools_read_only,
+            tools_file_write=tools_file_write,
+            tools_shell_exec=tools_shell_exec,
+            max_tool_steps_per_turn=max_tool_steps_per_turn,
+            command_timeout_seconds=command_timeout_seconds,
         )
         return self._apply_reloaded_workspace(updated)
+
+    def list_project_files(self, rel_path: str = ".") -> ProjectFilesResponse:
+        clean_path, entries = list_directory_entries(self._workspace.root_dir, rel_path)
+        return ProjectFilesResponse(
+            path=clean_path,
+            entries=[
+                ProjectFileEntryResponse(
+                    name=item.name,
+                    path=item.path,
+                    kind=item.kind,
+                    size_bytes=item.size_bytes,
+                )
+                for item in entries
+            ],
+        )
+
+    def read_project_file(self, rel_path: str) -> ProjectFileContentResponse:
+        resolved = resolve_workspace_path(
+            self._workspace.root_dir,
+            rel_path,
+            allow_root=False,
+            forbid_state_db=False,
+        )
+        if not resolved.exists():
+            raise KeyError(f"File not found: {rel_path}")
+        if not resolved.is_file():
+            raise ToolExecutionError(f"Path is not a regular file: {rel_path}")
+        raw = resolved.read_bytes()
+        if b"\x00" in raw[:8192]:
+            raise ToolExecutionError(f"Refusing to preview binary file: {rel_path}")
+        text = raw.decode("utf-8", errors="replace")
+        bounded, truncated = truncate_output(text, max_chars=200_000)
+        return ProjectFileContentResponse(
+            path=to_posix_rel(self._workspace.root_dir, resolved),
+            content=bounded,
+            truncated=truncated,
+        )
+
+    async def get_git_status(self) -> GitStatusResponse:
+        status_res = await run_git_status(self._workspace.root_dir)
+        if not status_res.ok:
+            return GitStatusResponse(ok=False, status=status_res.output, diff=None)
+        diff_res = await run_git_diff(self._workspace.root_dir)
+        return GitStatusResponse(
+            ok=True,
+            status=status_res.output,
+            diff=diff_res.diff if diff_res.ok else None,
+        )
+
+    def list_channel_events(self, channel_id: str) -> list[EventEnvelopeResponse]:
+        repo = self._require_repo()
+        if repo.get_channel(channel_id) is None:
+            raise KeyError(f"Channel '{channel_id}' not found.")
+        return [
+            EventEnvelopeResponse(
+                seq=ev.seq,
+                event_id=ev.event_id,
+                type=ev.type,
+                channel_id=ev.channel_id,
+                task_id=ev.task_id,
+                timestamp=ev.created_at,
+                payload=_parse_json_object(ev.payload_json),
+            )
+            for ev in repo.list_events(channel_id, after_seq=0)
+        ]
 
     def start_new_task(
         self,

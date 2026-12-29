@@ -22,6 +22,15 @@ class AgentSummary(BaseModel):
     model: str
 
 
+class ToolPermissionsSchema(BaseModel):
+    enabled: bool = True
+    read_only: Literal["auto", "ask", "deny"] = "auto"
+    file_write: Literal["auto", "ask", "deny"] = "ask"
+    shell_exec: Literal["auto", "ask", "deny"] = "ask"
+    max_tool_steps_per_turn: int = 12
+    command_timeout_seconds: int = 60
+
+
 class WorkspaceResponse(BaseModel):
     name: str
     root_dir: str
@@ -32,6 +41,7 @@ class WorkspaceResponse(BaseModel):
     packet_char_budget: int
     turn_timeout_seconds: int
     agents: list[AgentSummary]
+    tools: ToolPermissionsSchema = Field(default_factory=ToolPermissionsSchema)
 
 
 class ModelCheckResponse(BaseModel):
@@ -77,6 +87,12 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
     max_hops_per_request: int | None = Field(default=None, gt=0)
     packet_char_budget: int | None = Field(default=None, ge=1000)
     turn_timeout_seconds: int | None = Field(default=None, gt=0)
+    tools_enabled: bool | None = None
+    tools_read_only: Literal["auto", "ask", "deny"] | None = None
+    tools_file_write: Literal["auto", "ask", "deny"] | None = None
+    tools_shell_exec: Literal["auto", "ask", "deny"] | None = None
+    max_tool_steps_per_turn: int | None = Field(default=None, ge=1, le=50)
+    command_timeout_seconds: int | None = Field(default=None, ge=5, le=600)
 
 
 class CreateTaskRequest(BaseModel):
@@ -202,3 +218,37 @@ class InitWorkspaceRequest(BaseModel):
     template: Literal["coding", "general"] = "coding"
     layout: Literal["hidden", "root"] = "hidden"
     create_dir: bool = True
+
+
+class ProjectFileEntryResponse(BaseModel):
+    name: str
+    path: str
+    kind: str
+    size_bytes: int
+
+
+class ProjectFilesResponse(BaseModel):
+    path: str
+    entries: list[ProjectFileEntryResponse]
+
+
+class ProjectFileContentResponse(BaseModel):
+    path: str
+    content: str
+    truncated: bool = False
+
+
+class GitStatusResponse(BaseModel):
+    ok: bool
+    status: str
+    diff: str | None = None
+
+
+class EventEnvelopeResponse(BaseModel):
+    seq: int
+    event_id: str
+    type: str
+    channel_id: str
+    task_id: str | None = None
+    timestamp: str
+    payload: dict[str, object]

@@ -24,6 +24,8 @@ from noirch.server.schemas import (
     CreateAgentRequest,
     CreateTaskRequest,
     CreateTaskResponse,
+    EventEnvelopeResponse,
+    GitStatusResponse,
     HealthResponse,
     InitWorkspaceRequest,
     InspectWorkspaceRequest,
@@ -32,6 +34,8 @@ from noirch.server.schemas import (
     ModelCatalogResponse,
     ModelCheckResponse,
     OpenWorkspaceRequest,
+    ProjectFileContentResponse,
+    ProjectFilesResponse,
     RecentWorkspaceResponse,
     RespondApprovalRequest,
     RespondApprovalResponse,
@@ -49,6 +53,7 @@ from noirch.server.security import (
     verify_ws_token,
 )
 from noirch.server.service import OrchestratorService
+from noirch.tools import ToolExecutionError, ToolSecurityError
 from noirch.workspace.isolation import IsolationError
 from noirch.workspace.loader import WorkspaceConfig, WorkspaceLoadError
 from noirch.workspace.recent import RecentWorkspacesStore
@@ -219,9 +224,42 @@ def create_app(
                 max_hops_per_request=body.max_hops_per_request,
                 packet_char_budget=body.packet_char_budget,
                 turn_timeout_seconds=body.turn_timeout_seconds,
+                tools_enabled=body.tools_enabled,
+                tools_read_only=body.tools_read_only,
+                tools_file_write=body.tools_file_write,
+                tools_shell_exec=body.tools_shell_exec,
+                max_tool_steps_per_turn=body.max_tool_steps_per_turn,
+                command_timeout_seconds=body.command_timeout_seconds,
             )
         except WorkspaceLoadError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/workspace/files", response_model=ProjectFilesResponse)
+    async def list_project_files(path: str = Query(default=".")) -> ProjectFilesResponse:
+        try:
+            return service.list_project_files(path)
+        except (ToolSecurityError, ToolExecutionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/workspace/file", response_model=ProjectFileContentResponse)
+    async def read_project_file(path: str = Query(min_length=1)) -> ProjectFileContentResponse:
+        try:
+            return service.read_project_file(path)
+        except (ToolSecurityError, ToolExecutionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/workspace/git", response_model=GitStatusResponse)
+    async def get_git_status() -> GitStatusResponse:
+        return await service.get_git_status()
+
+    @app.get("/api/channels/{channel_id}/events", response_model=list[EventEnvelopeResponse])
+    async def get_channel_events(channel_id: str) -> list[EventEnvelopeResponse]:
+        try:
+            return service.list_channel_events(channel_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/channels", response_model=list[ChannelSummary])
     async def list_channels() -> list[ChannelSummary]:
