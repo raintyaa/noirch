@@ -106,3 +106,29 @@ def test_editor_validation_and_rollback_safety(tmp_path: Path) -> None:
     assert updated.approval_on == frozenset({"finalize", "handoff"})
     assert updated.limits.max_turns_per_task == 12
     assert load_workspace(ws_dir).limits.max_hops_per_request == 6
+
+
+def test_editor_tools_permissions_round_trip_and_rollback(tmp_path: Path) -> None:
+    ws_dir = tmp_path / "tools-ws"
+    init_workspace(ws_dir, name="Tools WS", template="coding", layout="hidden")
+    cfg_path = ws_dir / ".noirch" / "workspace.yaml"
+    before = cfg_path.read_text(encoding="utf-8")
+
+    # Invalid permission mode rolls back without corrupting config.
+    with pytest.raises(WorkspaceLoadError):
+        update_workspace_settings(ws_dir, tools_shell_exec="yolo")
+    assert cfg_path.read_text(encoding="utf-8") == before
+
+    updated = update_workspace_settings(
+        ws_dir,
+        tools_enabled=True,
+        tools_read_only="auto",
+        tools_file_write="auto",
+        tools_shell_exec="deny",
+        max_tool_steps_per_turn=20,
+        command_timeout_seconds=90,
+    )
+    assert updated.tools.file_write.value == "auto"
+    assert updated.tools.shell_exec.value == "deny"
+    assert updated.tools.max_tool_steps_per_turn == 20
+    assert updated.tools.command_timeout_seconds == 90

@@ -3,14 +3,19 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Literal, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
-from noirch.domain.models import AgentSpec, WorkspaceLimits
+from noirch.domain.models import (
+    AgentSpec,
+    ToolPermissionMode,
+    ToolPermissions,
+    WorkspaceLimits,
+)
 
 MAX_PROMPT_CHARS = 20_000
 ALLOWED_APPROVAL_TRIGGERS = frozenset({"finalize", "handoff"})
@@ -36,6 +41,7 @@ class WorkspaceConfig:
     approval_on: frozenset[str]
     limits: WorkspaceLimits
     agents: tuple[AgentSpec, ...]
+    tools: ToolPermissions = field(default_factory=ToolPermissions)
 
     def agent_map(self) -> dict[str, AgentSpec]:
         return {agent.id: agent for agent in self.agents}
@@ -72,6 +78,17 @@ class _LimitsYaml(BaseModel):
     turn_timeout_seconds: int = Field(default=120, gt=0)
 
 
+class _ToolsYaml(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    read_only: Literal["auto", "ask", "deny"] = "auto"
+    file_write: Literal["auto", "ask", "deny"] = "ask"
+    shell_exec: Literal["auto", "ask", "deny"] = "ask"
+    max_tool_steps_per_turn: int = Field(default=12, ge=1, le=50)
+    command_timeout_seconds: int = Field(default=60, ge=5, le=600)
+
+
 class _AgentYaml(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -106,6 +123,7 @@ class _WorkspaceYaml(BaseModel):
     lead_agent: str
     approval_on: list[str] = Field(default_factory=lambda: ["finalize"])
     limits: _LimitsYaml = Field(default_factory=_LimitsYaml)
+    tools: _ToolsYaml = Field(default_factory=_ToolsYaml)
     agents: list[_AgentYaml]
 
     @field_validator("name", "lead_agent")
@@ -284,6 +302,14 @@ def load_workspace(workspace_dir: Path | str) -> WorkspaceConfig:
         packet_char_budget=parsed.limits.packet_char_budget,
         turn_timeout_seconds=parsed.limits.turn_timeout_seconds,
     )
+    tools = ToolPermissions(
+        enabled=parsed.tools.enabled,
+        read_only=ToolPermissionMode(parsed.tools.read_only),
+        file_write=ToolPermissionMode(parsed.tools.file_write),
+        shell_exec=ToolPermissionMode(parsed.tools.shell_exec),
+        max_tool_steps_per_turn=parsed.tools.max_tool_steps_per_turn,
+        command_timeout_seconds=parsed.tools.command_timeout_seconds,
+    )
 
     return WorkspaceConfig(
         root_dir=root,
@@ -292,4 +318,5 @@ def load_workspace(workspace_dir: Path | str) -> WorkspaceConfig:
         approval_on=frozenset(approval_on),
         limits=limits,
         agents=tuple(agents),
+        tools=tools,
     )

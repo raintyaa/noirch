@@ -286,8 +286,14 @@ def update_workspace_settings(
     max_hops_per_request: int | None = None,
     packet_char_budget: int | None = None,
     turn_timeout_seconds: int | None = None,
+    tools_enabled: bool | None = None,
+    tools_read_only: str | None = None,
+    tools_file_write: str | None = None,
+    tools_shell_exec: str | None = None,
+    max_tool_steps_per_turn: int | None = None,
+    command_timeout_seconds: int | None = None,
 ) -> WorkspaceConfig:
-    """Update workspace metadata, lead agent, approval triggers, and guardrail limits."""
+    """Update workspace metadata, lead agent, approval triggers, limits, and tool policy."""
     root, config_path, raw_data = _load_raw_workspace_yaml(workspace_dir)
 
     if name is not None:
@@ -333,5 +339,28 @@ def update_workspace_settings(
 
     if limits_dict:
         raw_data["limits"] = limits_dict
+
+    raw_tools = raw_data.get("tools")
+    tools_dict: dict[str, object] = {}
+    if isinstance(raw_tools, dict):
+        for key, val in cast(dict[object, object], raw_tools).items():
+            if isinstance(key, str):
+                tools_dict[key] = val
+
+    if tools_enabled is not None:
+        tools_dict["enabled"] = tools_enabled
+    if tools_read_only is not None:
+        tools_dict["read_only"] = tools_read_only
+    if tools_file_write is not None:
+        tools_dict["file_write"] = tools_file_write
+    if tools_shell_exec is not None:
+        tools_dict["shell_exec"] = tools_shell_exec
+    if max_tool_steps_per_turn is not None:
+        tools_dict["max_tool_steps_per_turn"] = max_tool_steps_per_turn
+    if command_timeout_seconds is not None:
+        tools_dict["command_timeout_seconds"] = command_timeout_seconds
+
+    if tools_dict:
+        raw_data["tools"] = tools_dict
 
     return _write_and_validate(config_path, raw_data, root)

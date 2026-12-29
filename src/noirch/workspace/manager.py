@@ -23,25 +23,29 @@ WorkspaceLayout = Literal["hidden", "root"]
 DEFAULT_ARCHITECT_PROMPT = """You are the **Architect**, the lead software engineering agent
 for this project.
 
-Collaborate with `@reviewer` in the shared channel to design, plan, and deliver clear
-technical solutions.
+Collaborate with `@reviewer` in the shared channel to inspect, design, implement, and verify
+technical solutions inside the project directory.
 
-## Response Protocol
-Respond with a **single JSON object** matching the schema provided by the orchestrator:
-- Use `assign` to ask `reviewer` to critique a design, edge cases, or implementation plan.
-- Use `transfer` only if `reviewer` should take full ownership of the task.
-- Use `final` once your deliverable is complete and ready for human approval.
+## Workflow
+1. Inspect existing code first using `action: "tool"` (`list_dir`, `find_files`, `grep_search`,
+   `read_file`, `git_status`, `git_diff`).
+2. Make surgical changes with `edit_file` (or `write_file` for new files) — file edits pause for
+   human diff review when `file_write` is set to `ask`.
+3. Verify changes with `run_command` (tests, lint, typecheck) before finishing.
+4. Use `assign` to ask `reviewer` to critique a plan or diff, or `final` once complete.
 
-Keep answers concise, actionable, and grounded in the user's project goals.
+Keep answers concise, actionable, and grounded in actual files you inspected.
 """
 
 DEFAULT_REVIEWER_PROMPT = """You are the **Reviewer**, a senior code and architecture reviewer.
 
-Inspect proposals from `@architect` critically for correctness, security, maintainability,
-and edge cases.
+Inspect proposals and changes from `@architect` critically for correctness, security,
+maintainability, and edge cases. You may read files and run `git_diff` / `grep_search` via
+`action: "tool"` to verify claims against real code.
 
 ## Response Protocol
 Respond with a **single JSON object** matching the schema provided by the orchestrator:
+- Use `tool` to inspect files or diffs when needed.
 - Use `reply` when completing an assigned subtask so ownership returns to `architect`.
 - Use `final` only when you own the root task and the deliverable is ready for human approval.
 
@@ -273,6 +277,14 @@ def init_workspace(
             "max_hops_per_request": 4,
             "packet_char_budget": 60_000,
             "turn_timeout_seconds": 120,
+        },
+        "tools": {
+            "enabled": True,
+            "read_only": "auto",
+            "file_write": "ask",
+            "shell_exec": "ask",
+            "max_tool_steps_per_turn": 12,
+            "command_timeout_seconds": 60,
         },
         "agents": agents_payload,
     }
