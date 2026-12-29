@@ -40,6 +40,23 @@ fn get_backend_status(state: State<'_, AppState>) -> BackendStatusPayload {
     }
 }
 
+#[tauri::command]
+async fn pick_folder(initial_dir: Option<String>) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("Select Noirch Project Folder");
+        if let Some(dir) = initial_dir.filter(|d| !d.trim().is_empty()) {
+            let path = std::path::PathBuf::from(dir);
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            }
+        }
+        dialog.pick_folder().map(|p| p.display().to_string())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub fn run() {
     let backend = Arc::new(Mutex::new(BackendManager::start_default()));
     let backend_for_exit = Arc::clone(&backend);
@@ -48,7 +65,8 @@ pub fn run() {
         .manage(AppState { backend })
         .invoke_handler(tauri::generate_handler![
             get_backend_connection,
-            get_backend_status
+            get_backend_status,
+            pick_folder
         ])
         .build(tauri::generate_context!())
         .expect("error while building Noirch desktop shell");

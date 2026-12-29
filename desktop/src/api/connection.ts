@@ -24,11 +24,31 @@ export function normalizeBaseUrl(raw: string): string {
   return trimmed.replace(/\/+$/, "");
 }
 
-export async function resolveInitialConnection(): Promise<BackendConnection> {
+function getTauriInvoke(): TauriInternals["invoke"] | undefined {
   const win = typeof window !== "undefined" ? (window as unknown as TauriWindow) : undefined;
   const invoke = win?.__TAURI_INTERNALS__?.invoke;
+  return typeof invoke === "function" ? invoke : undefined;
+}
 
-  if (typeof invoke === "function") {
+export function isTauriRuntime(): boolean {
+  return getTauriInvoke() !== undefined;
+}
+
+export async function pickNativeFolder(initialDir?: string): Promise<string | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return null;
+  }
+  const selected = await invoke<string | null>("pick_folder", {
+    initialDir: initialDir?.trim() || null,
+  });
+  return typeof selected === "string" && selected.trim() ? selected : null;
+}
+
+export async function resolveInitialConnection(): Promise<BackendConnection> {
+  const invoke = getTauriInvoke();
+
+  if (invoke) {
     try {
       const payload = await invoke<TauriConnectionPayload>("get_backend_connection");
       const rawUrl = payload.baseUrl ?? payload.base_url;

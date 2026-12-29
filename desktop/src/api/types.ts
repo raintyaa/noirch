@@ -149,3 +149,30 @@ export interface EventEnvelope {
   timestamp: string;
   payload: Record<string, unknown>;
 }
+
+export type WorkspaceTemplate = "coding" | "general";
+export type WorkspaceLayout = "hidden" | "root";
+
+export interface RecentWorkspace {
+  name: string;
+  path: string;
+  last_opened_at: string;
+  exists: boolean;
+}
+
+export interface InspectWorkspaceResponse {
+  path: string;
+  exists: boolean;
+  is_dir: boolean;
+  has_workspace: boolean;
+  workspace_name: string | null;
+  error: string | null;
+}
+
+export interface InitWorkspaceRequest {
+  path: string;
+  name?: string | null;
+  template: WorkspaceTemplate;
+  layout: WorkspaceLayout;
+  create_dir?: boolean;
+}

@@ -7,8 +7,11 @@ import type {
   ChannelSummary,
   CreateTaskResponse,
   HealthResponse,
+  InitWorkspaceRequest,
+  InspectWorkspaceResponse,
   MessageResponse,
   ModelCheckResponse,
+  RecentWorkspace,
   RespondApprovalRequest,
   RespondApprovalResponse,
   ResumeTaskResponse,
@@ -75,6 +78,22 @@ export class NoirchClient {
 
   getWorkspace(): Promise<WorkspaceResponse> {
     return this.request<WorkspaceResponse>("GET", "/api/workspace");
+  }
+
+  listRecentWorkspaces(): Promise<RecentWorkspace[]> {
+    return this.request<RecentWorkspace[]>("GET", "/api/workspaces/recent");
+  }
+
+  inspectWorkspace(path: string): Promise<InspectWorkspaceResponse> {
+    return this.request<InspectWorkspaceResponse>("POST", "/api/workspaces/inspect", { path });
+  }
+
+  openWorkspace(path: string): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("POST", "/api/workspaces/open", { path });
+  }
+
+  initWorkspace(payload: InitWorkspaceRequest): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("POST", "/api/workspaces/init", payload);
   }
 
   checkModels(): Promise<ModelCheckResponse> {
