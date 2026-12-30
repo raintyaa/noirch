@@ -611,14 +611,55 @@ class OrchestratorService:
         request_text: str,
         *,
         model_override: str | None = None,
+        channel_id: str | None = None,
     ) -> tuple[Channel, Task]:
         orch = self._build_loop()
+        cleaned_channel_id = channel_id.strip() if channel_id and channel_id.strip() else None
+        if cleaned_channel_id is not None:
+            existing = self._runners.get(cleaned_channel_id)
+            if existing is not None and not existing.done():
+                raise ValueError("Channel already has an active run.")
+            channel, root_task = orch.create_followup_request(
+                cleaned_channel_id,
+                request_text,
+                model_override=model_override,
+            )
+            self._spawn_runner(channel.id, root_task.id)
+            return channel, root_task
         channel, root_task = orch.create_request(
             request_text,
             model_override=model_override,
         )
         self._spawn_runner(channel.id, root_task.id)
         return channel, root_task
+
+    async def delete_channel(self, channel_id: str) -> None:
+        repo = self._require_repo()
+        if repo.get_channel(channel_id) is None:
+            raise KeyError(f"Channel '{channel_id}' not found.")
+
+        cancel_event = self._cancel_events.get(channel_id)
+        if cancel_event is not None:
+            cancel_event.set()
+        for apr_id, ch_id in list(self._approval_channels.items()):
+            if ch_id == channel_id:
+                fut = self._approval_futures.get(apr_id)
+                if fut is not None and not fut.done():
+                    fut.set_result(ApprovalDecision(choice="cancel"))
+                _ = self._presubmitted_decisions.pop(apr_id, None)
+
+        runner = self._runners.get(channel_id)
+        if runner is not None:
+            runner.cancel()
+            with suppress(asyncio.CancelledError):
+                await runner
+            _ = self._runners.pop(channel_id, None)
+        _ = self._cancel_events.pop(channel_id, None)
+
+        deleted = repo.delete_channel(channel_id)
+        if not deleted:
+            raise KeyError(f"Channel '{channel_id}' not found.")
+        self.notify_events()
 
     def resume_task(self, task_id: str) -> tuple[str, str]:
         repo = self._require_repo()
@@ -674,7 +715,7 @@ class OrchestratorService:
         for ch in repo.list_channels():
             tasks = repo.list_tasks(ch.id)
             pending = repo.list_pending_approvals(ch.id)
-            root_task = next((t for t in tasks if t.parent_task_id is None), None)
+            root_task = next((t for t in reversed(tasks) if t.parent_task_id is None), None)
             title = derive_channel_title(repo.list_messages(ch.id))
             summaries.append(
                 ChannelSummary(

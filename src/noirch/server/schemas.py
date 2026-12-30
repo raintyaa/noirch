@@ -100,6 +100,7 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
 class CreateTaskRequest(BaseModel):
     request: str = Field(min_length=1)
     model_override: str | None = None
+    channel_id: str | None = None
 
 
 class CreateTaskResponse(BaseModel):
@@ -129,6 +130,11 @@ class ChannelSummary(BaseModel):
     pending_approvals: int
     root_status: str | None = None
     title: str | None = None
+
+
+class DeleteChannelResponse(BaseModel):
+    channel_id: str
+    deleted: bool
 
 
 class TaskResponse(BaseModel):

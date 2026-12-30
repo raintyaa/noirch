@@ -24,6 +24,7 @@ from noirch.server.schemas import (
     CreateAgentRequest,
     CreateTaskRequest,
     CreateTaskResponse,
+    DeleteChannelResponse,
     EventEnvelopeResponse,
     GitStatusResponse,
     HealthResponse,
@@ -265,6 +266,14 @@ def create_app(
     async def list_channels() -> list[ChannelSummary]:
         return service.list_channels()
 
+    @app.delete("/api/channels/{channel_id}", response_model=DeleteChannelResponse)
+    async def delete_channel(channel_id: str) -> DeleteChannelResponse:
+        try:
+            await service.delete_channel(channel_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return DeleteChannelResponse(channel_id=channel_id, deleted=True)
+
     @app.get("/api/channels/{channel_id}/transcript", response_model=list[MessageResponse])
     async def get_transcript(channel_id: str) -> list[MessageResponse]:
         try:
@@ -286,10 +295,16 @@ def create_app(
         cleaned = body.request.strip()
         if not cleaned:
             raise HTTPException(status_code=400, detail="Request text must not be empty.")
-        channel, root_task = service.start_new_task(
-            cleaned,
-            model_override=body.model_override,
-        )
+        try:
+            channel, root_task = service.start_new_task(
+                cleaned,
+                model_override=body.model_override,
+                channel_id=body.channel_id,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         return CreateTaskResponse(
             channel_id=channel.id,
             root_task_id=root_task.id,

@@ -249,6 +249,142 @@ class StateRepository:
             assert ch_row is not None and t_row is not None and m_row is not None
             return _row_to_channel(ch_row), _row_to_task(t_row), _row_to_message(m_row)
 
+    def append_followup_task(
+        self,
+        *,
+        channel_id: str,
+        task_id: str,
+        owner_agent_id: str,
+        human_message_id: str,
+        human_content: str,
+        command_id: str,
+        isolation_path: str | None,
+        now: str,
+        model_override: str | None = None,
+    ) -> tuple[Channel, Task, Message]:
+        """Append a follow-up root task and human message inside an existing channel."""
+        with immediate_transaction(self._conn) as cursor:
+            existing_msg = cursor.execute(
+                "SELECT * FROM messages WHERE command_id = ?",
+                (command_id,),
+            ).fetchone()
+            if existing_msg is not None:
+                msg = _row_to_message(existing_msg)
+                ch_row = cursor.execute(
+                    "SELECT * FROM channels WHERE id = ?",
+                    (msg.channel_id,),
+                ).fetchone()
+                t_row = cursor.execute(
+                    "SELECT * FROM tasks WHERE id = ?",
+                    (msg.task_id,),
+                ).fetchone()
+                if ch_row is None or t_row is None:
+                    raise RuntimeError(f"Corrupt idempotent message record for '{command_id}'.")
+                return _row_to_channel(ch_row), _row_to_task(t_row), msg
+
+            ch_row = cursor.execute(
+                "SELECT * FROM channels WHERE id = ?",
+                (channel_id,),
+            ).fetchone()
+            if ch_row is None:
+                raise KeyError(f"Channel '{channel_id}' not found.")
+
+            active_task = cursor.execute(
+                """
+                SELECT 1 FROM tasks
+                WHERE channel_id = ? AND status IN ('queued', 'running', 'waiting_approval')
+                LIMIT 1
+                """,
+                (channel_id,),
+            ).fetchone()
+            pending_approval = cursor.execute(
+                """
+                SELECT 1 FROM approvals a
+                JOIN tasks t ON t.id = a.task_id
+                WHERE t.channel_id = ? AND a.status = ?
+                LIMIT 1
+                """,
+                (channel_id, ApprovalStatus.PENDING.value),
+            ).fetchone()
+            if active_task is not None or pending_approval is not None:
+                raise ValueError("Channel already has an active task or pending approval.")
+
+            cursor.execute(
+                "UPDATE channels SET status = ? WHERE id = ?",
+                (ChannelStatus.ACTIVE.value, channel_id),
+            )
+            cursor.execute(
+                """
+                INSERT INTO tasks (
+                    id, channel_id, parent_task_id, owner_agent_id, status,
+                    turn_count, hop_count, attempts, last_error, isolation_path,
+                    model_override, created_at, updated_at
+                )
+                VALUES (?, ?, NULL, ?, ?, 0, 0, 0, NULL, ?, ?, ?, ?)
+                """,
+                (
+                    task_id,
+                    channel_id,
+                    owner_agent_id,
+                    TaskStatus.QUEUED.value,
+                    isolation_path,
+                    model_override,
+                    now,
+                    now,
+                ),
+            )
+            cursor.execute(
+                """
+                INSERT INTO messages (
+                    id, channel_id, task_id, author_kind, author_id,
+                    reply_to_id, content, command_id, created_at
+                )
+                VALUES (?, ?, ?, ?, 'human', NULL, ?, ?, ?)
+                """,
+                (
+                    human_message_id,
+                    channel_id,
+                    task_id,
+                    AuthorKind.HUMAN.value,
+                    human_content,
+                    command_id,
+                    now,
+                ),
+            )
+            event_payload: dict[str, object] = {
+                "followup": True,
+                "owner_agent_id": owner_agent_id,
+                "command_id": command_id,
+            }
+            if model_override is not None:
+                event_payload["model_override"] = model_override
+            _insert_event(
+                cursor,
+                channel_id=channel_id,
+                task_id=task_id,
+                event_type="task_created",
+                payload=event_payload,
+                created_at=now,
+            )
+
+            updated_ch = cursor.execute(
+                "SELECT * FROM channels WHERE id = ?",
+                (channel_id,),
+            ).fetchone()
+            t_row = cursor.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            m_row = cursor.execute(
+                "SELECT * FROM messages WHERE id = ?",
+                (human_message_id,),
+            ).fetchone()
+            assert updated_ch is not None and t_row is not None and m_row is not None
+            return _row_to_channel(updated_ch), _row_to_task(t_row), _row_to_message(m_row)
+
+    def delete_channel(self, channel_id: str) -> bool:
+        """Delete a channel and cascade its tasks, messages, approvals, and events."""
+        with immediate_transaction(self._conn) as cursor:
+            cursor.execute("DELETE FROM channels WHERE id = ?", (channel_id,))
+            return cursor.rowcount == 1
+
     def claim_task(self, task_id: str, *, now: str) -> bool:
         """Atomically transition a `queued` task to `running`."""
         with immediate_transaction(self._conn) as cursor:

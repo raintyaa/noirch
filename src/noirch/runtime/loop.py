@@ -248,6 +248,48 @@ class OrchestrationLoop:
         self._notify()
         return channel, root_task
 
+    def create_followup_request(
+        self,
+        channel_id: str,
+        request_text: str,
+        *,
+        command_id: str | None = None,
+        model_override: str | None = None,
+    ) -> tuple[Channel, Task]:
+        """Append a follow-up root task and human message inside an existing channel."""
+        now = self._now_fn()
+        reconcile_on_startup(self._repo, now=now)
+
+        route = route_human_message(
+            request_text,
+            valid_agent_ids=self._workspace.agent_ids(),
+            lead_agent_id=self._workspace.lead_agent_id,
+        )
+        task_id = f"task-{self._id_fn()}"
+        message_id = f"msg-{self._id_fn()}"
+        effective_command_id = command_id if command_id is not None else f"cmd-{self._id_fn()}"
+        normalized_override = (
+            model_override.strip() if model_override and model_override.strip() else None
+        )
+
+        channel, task, _ = self._repo.append_followup_task(
+            channel_id=channel_id,
+            task_id=task_id,
+            owner_agent_id=route.target_agent_id,
+            human_message_id=message_id,
+            human_content=route.cleaned_content,
+            command_id=effective_command_id,
+            isolation_path=f"outputs/{task_id}",
+            model_override=normalized_override,
+            now=now,
+        )
+        self._emit(
+            f"Queued follow-up task {task.id} in channel {channel.id} "
+            f"routed to '{task.owner_agent_id}' ({route.reason})."
+        )
+        self._notify()
+        return channel, task
+
     async def run_channel(
         self,
         channel_id: str,
