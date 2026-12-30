@@ -68,6 +68,15 @@ class AgentDetailResponse(BaseModel):
     system_prompt: str
 
 
+class RolePresetResponse(BaseModel):
+    id: str
+    name: str
+    category: str
+    role: str
+    summary: str
+    system_prompt: str
+
+
 class CreateAgentRequest(BaseModel):
     id: str = Field(min_length=1)
     name: str = Field(min_length=1)

@@ -216,6 +216,15 @@ export interface AgentDetailResponse {
   system_prompt: string;
 }
 
+export interface RolePresetResponse {
+  id: string;
+  name: string;
+  category: string;
+  role: string;
+  summary: string;
+  system_prompt: string;
+}
+
 export interface CreateAgentRequest {
   id: string;
   name: string;

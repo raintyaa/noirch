@@ -37,6 +37,11 @@ from noirch.workspace.manager import (
     is_scratch_workspace,
     scratch_workspace_dir,
 )
+from noirch.workspace.presets import (
+    ROLE_PRESETS,
+    RolePreset,
+    list_role_presets,
+)
 from noirch.workspace.recent import (
     MAX_RECENT_WORKSPACES,
     RecentWorkspaceEntry,
@@ -51,11 +56,13 @@ __all__ = [
     "FORBIDDEN_TOP_LEVEL_KEYS",
     "MAX_PROMPT_CHARS",
     "MAX_RECENT_WORKSPACES",
+    "ROLE_PRESETS",
     "SCRATCH_WORKSPACE_NAME",
     "AgentDetail",
     "IsolationError",
     "RecentWorkspaceEntry",
     "RecentWorkspacesStore",
+    "RolePreset",
     "WorkspaceConfig",
     "WorkspaceInspection",
     "WorkspaceLayout",
@@ -69,6 +76,7 @@ __all__ = [
     "init_workspace",
     "inspect_workspace_dir",
     "is_scratch_workspace",
+    "list_role_presets",
     "load_workspace",
     "noirch_home_dir",
     "resolve_confined_path",

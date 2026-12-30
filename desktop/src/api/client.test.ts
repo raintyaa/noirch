@@ -248,4 +248,30 @@ describe("NoirchClient", () => {
       "/api/channels/ch-1/events",
     );
   });
+
+  it("fetches built-in role presets from /api/workspace/role-presets", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify([
+          {
+            id: "scriptwriter",
+            name: "Scriptwriter",
+            category: "Design & Content",
+            role: "Writes short-form scripts",
+            summary: "Crafts hooks and beats",
+            system_prompt: "You are a Scriptwriter.",
+          },
+        ]),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const client = new NoirchClient("http://127.0.0.1:8765", "tok");
+    const presets = await client.listRolePresets();
+
+    expect(presets).toHaveLength(1);
+    expect(presets[0]?.id).toBe("scriptwriter");
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8765/api/workspace/role-presets");
+  });
 });

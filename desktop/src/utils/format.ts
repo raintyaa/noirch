@@ -105,3 +105,170 @@ export function truncateMiddle(text: string, maxLen: number): string {
   const keep = Math.max(4, Math.floor((maxLen - 1) / 2));
   return `${text.slice(0, keep)}…${text.slice(text.length - keep)}`;
 }
+
+const TOKEN_DISPLAY_MAP: Record<string, string> = {
+  gpt: "GPT",
+  oss: "OSS",
+  glm: "GLM",
+  deepseek: "DeepSeek",
+  xhigh: "XHigh",
+  mimo: "MiMo",
+  o1: "o1",
+  o3: "o3",
+  o4: "o4",
+  r1: "R1",
+  exp: "Exp",
+  pro: "Pro",
+  max: "Max",
+  mini: "Mini",
+  nano: "Nano",
+  flash: "Flash",
+  turbo: "Turbo",
+  ultra: "Ultra",
+  high: "High",
+  low: "Low",
+  medium: "Medium",
+  latest: "Latest",
+};
+
+function formatModelToken(token: string): string {
+  const lower = token.toLowerCase();
+  const mapped = TOKEN_DISPLAY_MAP[lower];
+  if (mapped) {
+    return mapped;
+  }
+  if (/^v\d+(?:\.\d+)*$/i.test(token)) {
+    return token.toUpperCase();
+  }
+  if (/^\d+[bm]$/i.test(token)) {
+    return token.toUpperCase();
+  }
+  if (/^\d+(?:\.\d+)?$/.test(token)) {
+    return token;
+  }
+  return token.charAt(0).toUpperCase() + token.slice(1);
+}
+
+/**
+ * Format a 9Router model route ID into a readable display name.
+ * Examples:
+ * - "ag/gemini-4-neon-high" -> "Gemini 4 Neon High"
+ * - "ag/claude-sonnet-5-5" -> "Claude Sonnet 5.5"
+ * - "cx/gpt-6-luna" -> "GPT-6 Luna"
+ * - "ds/deepseek-v4.1-flash" -> "DeepSeek V4.1 Flash"
+ */
+export function formatModelDisplayName(model: string): string {
+  const trimmed = model.trim();
+  if (!trimmed) {
+    return "";
+  }
+  const slashIdx = trimmed.indexOf("/");
+  let body = slashIdx >= 0 ? trimmed.slice(slashIdx + 1) : trimmed;
+  // Normalize bracket tags such as "[1m]" into readable suffix tokens.
+  const bracketMatches = body.match(/\[([^\]]+)\]/g) ?? [];
+  body = body.replace(/\[[^\]]+\]/g, "").trim();
+
+  const rawParts = body.split(/[-_\s]+/).filter(Boolean);
+  const formattedParts: string[] = [];
+
+  for (let i = 0; i < rawParts.length; i += 1) {
+    const cur = rawParts[i] ?? "";
+    const next = rawParts[i + 1] ?? "";
+    const curLower = cur.toLowerCase();
+
+    // Join "gpt" + "6" -> "GPT-6", "gpt" + "5.6" -> "GPT-5.6"
+    if (curLower === "gpt" && /^\d+(?:\.\d+)?$/.test(next)) {
+      formattedParts.push(`GPT-${next}`);
+      i += 1;
+      continue;
+    }
+
+    // Join adjacent single-digit version pairs like "5" + "5" -> "5.5", "4" + "6" -> "4.6"
+    if (
+      /^\d$/.test(cur) &&
+      /^\d$/.test(next) &&
+      i > 0 &&
+      !/^(gpt|o\d|gemini)$/i.test(rawParts[i - 1] ?? "")
+    ) {
+      formattedParts.push(`${cur}.${next}`);
+      i += 1;
+      continue;
+    }
+
+    formattedParts.push(formatModelToken(cur));
+  }
+
+  for (const tag of bracketMatches) {
+    const inner = tag.slice(1, -1).trim();
+    if (inner) {
+      formattedParts.push(`(${formatModelToken(inner)})`);
+    }
+  }
+
+  return formattedParts.join(" ");
+}
+
+export function formatAgentNickname(
+  model: string,
+  roleName: string,
+): { modelLabel: string; roleTag: string; full: string } {
+  const cleanedRole = roleName.trim() || "Agent";
+  const modelLabel = formatModelDisplayName(model);
+  if (!modelLabel) {
+    return { modelLabel: "", roleTag: cleanedRole, full: cleanedRole };
+  }
+  return {
+    modelLabel,
+    roleTag: cleanedRole,
+    full: `${modelLabel} [${cleanedRole}]`,
+  };
+}
+
+export function stripMarkdownPreview(text: string, maxLen = 84): string {
+  const compact = text
+    .replace(/```[\s\S]*?```/g, " [code] ")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/[*_~>-]{1,3}/g, " ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (compact.length <= maxLen) {
+    return compact;
+  }
+  return `${compact.slice(0, maxLen - 1).trimEnd()}…`;
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === "function"
+    ) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to execCommand below in restricted webviews.
+  }
+
+  if (typeof document === "undefined") {
+    return false;
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  textarea.style.pointerEvents = "none";
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+}

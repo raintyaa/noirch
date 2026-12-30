@@ -28,6 +28,7 @@ import type {
   ProjectFileEntry,
   RecentWorkspace,
   RespondApprovalRequest,
+  RolePresetResponse,
   TaskResponse,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
@@ -116,6 +117,7 @@ export function App({
   const [recentWorkspaces, setRecentWorkspaces] = useState<RecentWorkspace[]>([]);
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
+  const [rolePresets, setRolePresets] = useState<RolePresetResponse[]>([]);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
   const [channelEvents, setChannelEvents] = useState<EventEnvelope[]>([]);
@@ -335,6 +337,15 @@ export function App({
     }
   }, []);
 
+  const loadRolePresets = useCallback(async (activeClient: NoirchClient) => {
+    try {
+      const presets = await activeClient.listRolePresets();
+      setRolePresets(presets);
+    } catch {
+      // Keep existing presets or empty fallback on transient failure.
+    }
+  }, []);
+
   useEffect(() => {
     if (!client) {
       setWorkspace(null);
@@ -353,14 +364,16 @@ export function App({
       setGitStatus(null);
       setAvailableModels([]);
       setModelsError(null);
+      setRolePresets([]);
       setRecentWorkspaces([]);
       return;
     }
     setBanner(null);
     void refreshAll(client);
     void loadAvailableModels(client);
+    void loadRolePresets(client);
     void loadRecentWorkspaces(client);
-  }, [client, refreshAll, loadAvailableModels, loadRecentWorkspaces]);
+  }, [client, refreshAll, loadAvailableModels, loadRolePresets, loadRecentWorkspaces]);
 
   useEffect(() => {
     if (!client || !connection || disableWebSocket) {
@@ -1001,6 +1014,7 @@ export function App({
             approvals={approvals}
             events={channelEvents}
             hasChannel={Boolean(activeChannel)}
+            submitting={submittingRequest}
             onSelectAgent={() => {
               setInspectorOpen(true);
               setInspectorTab("agents");
@@ -1071,6 +1085,7 @@ export function App({
         workspace={workspace}
         models={availableModels}
         modelsError={modelsError}
+        rolePresets={rolePresets}
         initialAgentId={studioInitialAgentId}
         onClose={() => setStudioOpen(false)}
         onRefreshModels={handleRefreshModels}

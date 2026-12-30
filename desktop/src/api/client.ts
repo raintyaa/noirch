@@ -23,6 +23,7 @@ import type {
   RespondApprovalRequest,
   RespondApprovalResponse,
   ResumeTaskResponse,
+  RolePresetResponse,
   TaskResponse,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
@@ -116,6 +117,10 @@ export class NoirchClient {
 
   listModels(): Promise<ModelCatalogResponse> {
     return this.request<ModelCatalogResponse>("GET", "/api/models");
+  }
+
+  listRolePresets(): Promise<RolePresetResponse[]> {
+    return this.request<RolePresetResponse[]>("GET", "/api/workspace/role-presets");
   }
 
   getAgentDetail(agentId: string): Promise<AgentDetailResponse> {

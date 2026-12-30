@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerDownRight,
   FileCode2,
   Wrench,
@@ -17,11 +19,17 @@ import type {
   TaskResponse,
   WorkspaceResponse,
 } from "../api/types";
-import { formatRelativeTime } from "../utils/format";
+import {
+  copyTextToClipboard,
+  formatAgentNickname,
+  formatRelativeTime,
+  stripMarkdownPreview,
+} from "../utils/format";
 import { AgentAvatar } from "./AgentAvatar";
 import { ApprovalCard } from "./ApprovalCard";
 import { NoirchMark } from "./ConnectionBar";
 import { DiffViewer } from "./DiffViewer";
+import { MarkdownContent } from "./MarkdownContent";
 
 export interface TranscriptViewProps {
   workspace: WorkspaceResponse | null;
@@ -30,8 +38,133 @@ export interface TranscriptViewProps {
   approvals: ApprovalResponse[];
   events?: EventEnvelope[];
   hasChannel: boolean;
+  submitting?: boolean;
   onSelectAgent?: (agentId: string) => void;
   onRespondApproval: (approvalId: string, payload: RespondApprovalRequest) => Promise<void>;
+}
+
+interface ActiveActivity {
+  key: string;
+  agentId: string;
+  model: string;
+  roleName: string;
+  statusText: string;
+}
+
+function describeToolActivity(tool: string, args: unknown): string {
+  const argsObj =
+    args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+  const pathVal = typeof argsObj.path === "string" ? argsObj.path : "";
+  const shortPath = pathVal.length > 36 ? `…${pathVal.slice(-34)}` : pathVal;
+
+  switch (tool) {
+    case "read_file":
+      return shortPath ? `Reading ${shortPath}…` : "Reading file…";
+    case "list_dir":
+    case "find_files":
+      return "Exploring workspace files…";
+    case "grep_search":
+      return "Searching files…";
+    case "edit_file":
+    case "write_file":
+      return shortPath ? `Editing ${shortPath}…` : "Editing file…";
+    case "delete_file":
+      return shortPath ? `Deleting ${shortPath}…` : "Deleting file…";
+    case "run_command":
+      return "Running shell command…";
+    case "git_status":
+    case "git_diff":
+      return "Checking Git status…";
+    default:
+      return tool ? `Running ${tool}…` : "Running tool…";
+  }
+}
+
+function computeActiveActivity(
+  workspace: WorkspaceResponse | null,
+  tasks: TaskResponse[],
+  approvals: ApprovalResponse[],
+  events: EventEnvelope[],
+  submitting: boolean,
+): ActiveActivity | null {
+  const agents = workspace?.agents ?? [];
+  const pendingTaskIds = new Set(approvals.map((a) => a.task_id));
+
+  const runningTask = tasks.find(
+    (t) => t.status === "running" && !pendingTaskIds.has(t.id),
+  );
+  const queuedTask = tasks.find(
+    (t) => t.status === "queued" && !pendingTaskIds.has(t.id),
+  );
+  const activeTask = runningTask ?? queuedTask ?? null;
+
+  if (!activeTask) {
+    if (!submitting) {
+      return null;
+    }
+    const lead =
+      agents.find((a) => a.id === workspace?.lead_agent_id) ?? agents[0];
+    return {
+      key: "submitting",
+      agentId: lead?.id ?? "agent",
+      model: lead?.model ?? "",
+      roleName: lead?.name ?? "Agent",
+      statusText: "Sending request…",
+    };
+  }
+
+  const agent = agents.find((a) => a.id === activeTask.owner_agent_id);
+  const model = activeTask.model_override || agent?.model || "";
+  const roleName = agent?.name ?? activeTask.owner_agent_id;
+
+  if (activeTask.status === "queued") {
+    return {
+      key: `${activeTask.id}:queued`,
+      agentId: activeTask.owner_agent_id,
+      model,
+      roleName,
+      statusText: "Queued · preparing context…",
+    };
+  }
+
+  // Inspect newest relevant events for this task in reverse chronological order.
+  const taskEvents = events.filter((ev) => ev.task_id === activeTask.id);
+  const latest = taskEvents[taskEvents.length - 1];
+  let statusText = "Thinking…";
+  let keySuffix = "thinking";
+
+  if (latest) {
+    if (latest.type === "tool_call_requested") {
+      const toolName =
+        typeof latest.payload.tool === "string" ? latest.payload.tool : "";
+      statusText = describeToolActivity(toolName, latest.payload.args);
+      keySuffix = `tool:${latest.seq}:${toolName}`;
+    } else if (latest.type === "agent_thinking") {
+      const reason =
+        typeof latest.payload.reason === "string" ? latest.payload.reason : "";
+      const turn =
+        typeof latest.payload.turn === "number" ? latest.payload.turn : 0;
+      if (reason === "repair_retry") {
+        statusText = "Refining structured response (retry)…";
+      } else if (turn > 1) {
+        statusText = `Thinking (turn ${turn})…`;
+      } else {
+        statusText = "Thinking…";
+      }
+      keySuffix = `think:${latest.seq}`;
+    } else if (latest.type === "tool_call_executed" || latest.type === "tool_call_denied") {
+      statusText = "Processing tool output…";
+      keySuffix = `posttool:${latest.seq}`;
+    }
+  }
+
+  return {
+    key: `${activeTask.id}:${keySuffix}`,
+    agentId: activeTask.owner_agent_id,
+    model,
+    roleName,
+    statusText,
+  };
 }
 
 function ToolMessageCard({ msg }: { msg: MessageResponse }) {
@@ -87,11 +220,28 @@ export function TranscriptView({
   approvals,
   events = [],
   hasChannel,
+  submitting = false,
   onSelectAgent,
   onRespondApproval,
 }: TranscriptViewProps) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const msgRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const copyTimerRef = useRef<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [activeNavId, setActiveNavId] = useState<string | null>(null);
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
+  const [hoveredNavId, setHoveredNavId] = useState<string | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
   const agents = workspace?.agents ?? [];
+  const workspaceDisplayName = workspace
+    ? workspace.is_scratch
+      ? "No Project"
+      : workspace.name
+    : "";
 
   const agentMap = useMemo(() => {
     const map = new Map<string, AgentSummary>();
@@ -113,14 +263,144 @@ export function TranscriptView({
     (ev) => ev.type === "tool_call_executed" || ev.type === "tool_call_denied",
   ).length;
 
+  const activeActivity = useMemo(
+    () => computeActiveActivity(workspace, tasks, approvals, events, submitting),
+    [workspace, tasks, approvals, events, submitting],
+  );
+
+  const navigableMessages = useMemo(
+    () =>
+      messages.filter(
+        (msg) => msg.author_kind === "human" || msg.author_kind === "agent",
+      ),
+    [messages],
+  );
+
+  const showMinimap = navigableMessages.length >= 2;
+
+  useEffect(() => {
+    if (!activeActivity) {
+      setElapsedSeconds(0);
+      return;
+    }
+    setElapsedSeconds(0);
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [activeActivity?.key]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     const node = endRef.current;
     if (node && typeof node.scrollIntoView === "function") {
       node.scrollIntoView({ behavior: "smooth", block: "end" });
     }
-  }, [messages.length, approvals.length]);
+  }, [messages.length, approvals.length, Boolean(activeActivity)]);
 
-  if (!hasChannel && messages.length === 0 && approvals.length === 0) {
+  useEffect(() => {
+    if (!showMinimap) {
+      setActiveNavId(null);
+      return;
+    }
+    setActiveNavId((prev) => {
+      if (prev && navigableMessages.some((m) => m.id === prev)) {
+        return prev;
+      }
+      return navigableMessages[navigableMessages.length - 1]?.id ?? null;
+    });
+  }, [showMinimap, navigableMessages]);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container || !showMinimap) {
+      return;
+    }
+    const updateActive = () => {
+      const rect = container.getBoundingClientRect();
+      const distanceToBottom =
+        container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distanceToBottom < 36) {
+        const last = navigableMessages[navigableMessages.length - 1];
+        if (last) {
+          setActiveNavId(last.id);
+        }
+        return;
+      }
+      const anchorY = rect.top + Math.min(rect.height * 0.3, 180);
+      let bestId = navigableMessages[0]?.id ?? null;
+      let bestDist = Number.POSITIVE_INFINITY;
+      for (const msg of navigableMessages) {
+        const el = msgRefs.current.get(msg.id);
+        if (!el) {
+          continue;
+        }
+        const elRect = el.getBoundingClientRect();
+        const dist = Math.abs(elRect.top - anchorY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = msg.id;
+        }
+      }
+      if (bestId) {
+        setActiveNavId(bestId);
+      }
+    };
+    container.addEventListener("scroll", updateActive, { passive: true });
+    return () => container.removeEventListener("scroll", updateActive);
+  }, [showMinimap, navigableMessages]);
+
+  const handleCopyMessage = async (msgId: string, content: string) => {
+    const ok = await copyTextToClipboard(content);
+    if (!ok) {
+      return;
+    }
+    setCopiedMsgId(msgId);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedMsgId(null);
+    }, 1600);
+  };
+
+  const handleJumpToMessage = (msgId: string) => {
+    const el = msgRefs.current.get(msgId);
+    if (!el) {
+      return;
+    }
+    setActiveNavId(msgId);
+    setHighlightedMsgId(msgId);
+    if (typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedMsgId(null);
+    }, 1400);
+  };
+
+  const setMessageRef = (msgId: string) => (el: HTMLElement | null) => {
+    if (el) {
+      msgRefs.current.set(msgId, el);
+    } else {
+      msgRefs.current.delete(msgId);
+    }
+  };
+
+  if (!hasChannel && messages.length === 0 && approvals.length === 0 && !activeActivity) {
     return (
       <div className="transcript-scroll transcript-scroll--empty">
         <div className="home-empty-state">
@@ -128,7 +408,7 @@ export function TranscriptView({
             <NoirchMark size={30} />
           </div>
           <h1 className="home-heading">
-            {workspace ? `Ready in ${workspace.name}` : "Noirch"}
+            {workspace ? `Ready in ${workspaceDisplayName}` : "Noirch"}
           </h1>
           {agents.length > 0 && (
             <div className="home-roster" aria-label="Workspace agents">
@@ -159,163 +439,307 @@ export function TranscriptView({
   }
 
   let prevAgentId: string | null = null;
+  const activeNick = activeActivity
+    ? formatAgentNickname(activeActivity.model, activeActivity.roleName)
+    : null;
 
   return (
-    <div className="transcript-scroll" aria-label="Channel transcript">
-      <div className="transcript-column">
-        {agents.length > 0 && (
-          <div className="group-roster-bar" aria-label="Active agent group">
-            <div className="group-roster-left">
-              <div className="avatar-stack">
-                {agents.slice(0, 6).map((agent) => (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    className="avatar-stack-btn"
-                    onClick={() => onSelectAgent?.(agent.id)}
-                    title={`@${agent.id} · ${agent.model}`}
-                    aria-label={`Inspect or mention @${agent.id}`}
-                  >
-                    <AgentAvatar
-                      agentId={agent.id}
-                      name={agent.name}
-                      model={agent.model}
-                      size="xs"
-                    />
-                  </button>
-                ))}
-              </div>
-              <span className="group-roster-names">
-                {agents.map((a) => `@${a.id}`).join(", ")}
-                <span className="group-roster-count">
-                  {" "}
-                  · {agents.length} {agents.length === 1 ? "agent" : "agents"}
-                </span>
-              </span>
-            </div>
-
-            <div className="group-roster-right">
-              {toolEventCount > 0 && (
-                <span className="roster-meta-pill">
-                  <Wrench size={11} aria-hidden="true" />
-                  <span>{toolEventCount}</span>
-                </span>
-              )}
-              {approvals.length > 0 && (
-                <span className="roster-amber-pill">
-                  {approvals.length} awaiting approval
-                </span>
-              )}
-            </div>
-          </div>
-        )}
-
-        {messages.length === 0 && approvals.length === 0 && (
-          <div className="home-empty-state home-empty-state--compact">
-            <p className="home-subtitle">No messages recorded in this channel yet.</p>
-          </div>
-        )}
-
-        {messages.map((msg) => {
-          const isToolMsg = msg.author_kind === "system" && msg.content.startsWith("[Tool:");
-          if (isToolMsg) {
-            return (
-              <div key={msg.id} className="turn-tool-slot">
-                <ToolMessageCard msg={msg} />
-              </div>
-            );
-          }
-
-          if (msg.author_kind === "human") {
-            prevAgentId = null;
-            return (
-              <article key={msg.id} className="turn-human">
-                <div className="turn-human-bubble">
-                  <div className="turn-human-content">{msg.content}</div>
-                  <div className="turn-human-meta">
-                    <span>{msg.author_label}</span>
-                    <time className="msg-time" dateTime={msg.created_at}>
-                      {formatRelativeTime(msg.created_at)}
-                    </time>
-                  </div>
+    <div className="transcript-stage">
+      <div
+        ref={scrollRef}
+        className={`transcript-scroll ${showMinimap ? "transcript-scroll--with-minimap" : ""}`}
+        aria-label="Channel transcript"
+      >
+        <div className="transcript-column">
+          {agents.length > 0 && (
+            <div className="group-roster-bar" aria-label="Active agent group">
+              <div className="group-roster-left">
+                <div className="avatar-stack">
+                  {agents.slice(0, 6).map((agent) => (
+                    <button
+                      key={agent.id}
+                      type="button"
+                      className="avatar-stack-btn"
+                      onClick={() => onSelectAgent?.(agent.id)}
+                      title={`@${agent.id} · ${agent.model}`}
+                      aria-label={`Inspect or mention @${agent.id}`}
+                    >
+                      <AgentAvatar
+                        agentId={agent.id}
+                        name={agent.name}
+                        model={agent.model}
+                        active={activeActivity?.agentId === agent.id}
+                        size="xs"
+                      />
+                    </button>
+                  ))}
                 </div>
-              </article>
-            );
-          }
+                <span className="group-roster-names">
+                  {agents.map((a) => `@${a.id}`).join(", ")}
+                  <span className="group-roster-count">
+                    {" "}
+                    · {agents.length} {agents.length === 1 ? "agent" : "agents"}
+                  </span>
+                </span>
+              </div>
 
-          if (msg.author_kind === "agent") {
-            const agent = agentMap.get(msg.author_id);
-            const taskOverride = msg.task_id ? taskModelMap.get(msg.task_id) : null;
-            const effectiveModel = taskOverride || agent?.model || "";
-            const isHandoff = prevAgentId !== null && prevAgentId !== msg.author_id;
-            const replySource = isHandoff ? prevAgentId : null;
-            prevAgentId = msg.author_id;
-
-            return (
-              <Fragment key={msg.id}>
-                {isHandoff && (
-                  <div className="handoff-divider" role="separator">
-                    <span>Handoff → @{msg.author_id}</span>
-                  </div>
+              <div className="group-roster-right">
+                {activeActivity && (
+                  <span className="roster-live-pill" role="status" aria-live="polite">
+                    <span className="typing-dots typing-dots--compact" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </span>
+                    <span>@{activeActivity.agentId}</span>
+                  </span>
                 )}
-                <article className="turn-agent">
-                  <div className="turn-agent-gutter">
-                    <AgentAvatar
-                      agentId={msg.author_id}
-                      name={agent?.name ?? msg.author_label}
-                      model={effectiveModel}
-                      size="md"
-                    />
-                  </div>
-                  <div className="turn-agent-body">
-                    <div className="turn-agent-header">
-                      <div className="turn-agent-identity">
-                        <span className="turn-agent-name">{msg.author_label}</span>
-                        {agent?.role && (
-                          <span className="turn-agent-role">· {agent.role}</span>
-                        )}
-                        {effectiveModel && (
-                          <code className="turn-agent-model">{effectiveModel}</code>
-                        )}
-                      </div>
+                {toolEventCount > 0 && (
+                  <span className="roster-meta-pill">
+                    <Wrench size={11} aria-hidden="true" />
+                    <span>{toolEventCount}</span>
+                  </span>
+                )}
+                {approvals.length > 0 && (
+                  <span className="roster-amber-pill">
+                    {approvals.length} awaiting approval
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {messages.length === 0 && approvals.length === 0 && !activeActivity && (
+            <div className="home-empty-state home-empty-state--compact">
+              <p className="home-subtitle">No messages recorded in this channel yet.</p>
+            </div>
+          )}
+
+          {messages.map((msg) => {
+            const isToolMsg = msg.author_kind === "system" && msg.content.startsWith("[Tool:");
+            if (isToolMsg) {
+              return (
+                <div key={msg.id} className="turn-tool-slot">
+                  <ToolMessageCard msg={msg} />
+                </div>
+              );
+            }
+
+            if (msg.author_kind === "human") {
+              prevAgentId = null;
+              const highlighted = highlightedMsgId === msg.id;
+              return (
+                <article
+                  key={msg.id}
+                  ref={setMessageRef(msg.id)}
+                  data-message-id={msg.id}
+                  className={`turn-human ${highlighted ? "turn-jump-highlight" : ""}`}
+                >
+                  <div className="turn-human-bubble">
+                    <div className="turn-human-content">{msg.content}</div>
+                    <div className="turn-human-meta">
+                      <span>You</span>
                       <time className="msg-time" dateTime={msg.created_at}>
                         {formatRelativeTime(msg.created_at)}
                       </time>
                     </div>
-                    {replySource && (
-                      <div className="turn-reply-ref">
-                        <CornerDownRight size={11} aria-hidden="true" />
-                        <span>replying to @{replySource}</span>
-                      </div>
-                    )}
-                    <div className="turn-agent-content">{msg.content}</div>
                   </div>
                 </article>
-              </Fragment>
-            );
-          }
+              );
+            }
 
-          return (
-            <article key={msg.id} className="turn-system">
-              <div className="turn-system-row">
-                <span className="turn-system-label">{msg.author_label}</span>
-                <span className="turn-system-text">{msg.content}</span>
-                <time className="msg-time" dateTime={msg.created_at}>
-                  {formatRelativeTime(msg.created_at)}
-                </time>
+            if (msg.author_kind === "agent") {
+              const agent = agentMap.get(msg.author_id);
+              const taskOverride = msg.task_id ? taskModelMap.get(msg.task_id) : null;
+              const effectiveModel = taskOverride || agent?.model || "";
+              const roleLabel = agent?.name ?? msg.author_label.replace(/^\[|\]$/g, "");
+              const nick = formatAgentNickname(effectiveModel, roleLabel);
+              const isHandoff = prevAgentId !== null && prevAgentId !== msg.author_id;
+              const replySource = isHandoff ? prevAgentId : null;
+              const isCopied = copiedMsgId === msg.id;
+              const highlighted = highlightedMsgId === msg.id;
+              prevAgentId = msg.author_id;
+
+              return (
+                <Fragment key={msg.id}>
+                  {isHandoff && (
+                    <div className="handoff-divider" role="separator">
+                      <span>Handoff → @{msg.author_id}</span>
+                    </div>
+                  )}
+                  <article
+                    ref={setMessageRef(msg.id)}
+                    data-message-id={msg.id}
+                    className={`turn-agent ${highlighted ? "turn-jump-highlight" : ""}`}
+                  >
+                    <div className="turn-agent-gutter">
+                      <AgentAvatar
+                        agentId={msg.author_id}
+                        name={roleLabel}
+                        model={effectiveModel}
+                        size="md"
+                      />
+                    </div>
+                    <div className="turn-agent-body">
+                      <div className="turn-agent-header">
+                        <div
+                          className="turn-agent-identity"
+                          title={[effectiveModel, agent?.role].filter(Boolean).join(" · ")}
+                        >
+                          <span className="turn-agent-name">
+                            {nick.modelLabel ? (
+                              <>
+                                <span className="turn-agent-model-name">{nick.modelLabel}</span>{" "}
+                                <span className="turn-agent-role-tag">[{nick.roleTag}]</span>
+                              </>
+                            ) : (
+                              nick.roleTag
+                            )}
+                          </span>
+                          <span className="turn-agent-handle">@{msg.author_id}</span>
+                        </div>
+                        <time className="msg-time" dateTime={msg.created_at}>
+                          {formatRelativeTime(msg.created_at)}
+                        </time>
+                      </div>
+                      {replySource && (
+                        <div className="turn-reply-ref">
+                          <CornerDownRight size={11} aria-hidden="true" />
+                          <span>replying to @{replySource}</span>
+                        </div>
+                      )}
+                      <div className="turn-agent-content">
+                        <MarkdownContent content={msg.content} />
+                      </div>
+                      <div className="turn-agent-footer">
+                        <button
+                          type="button"
+                          className={`msg-copy-btn ${isCopied ? "msg-copy-btn--copied" : ""}`}
+                          onClick={() => void handleCopyMessage(msg.id, msg.content)}
+                          aria-label={`Copy reply from ${nick.full}`}
+                          title="Copy raw reply"
+                        >
+                          {isCopied ? (
+                            <Check size={12} aria-hidden="true" />
+                          ) : (
+                            <Copy size={12} aria-hidden="true" />
+                          )}
+                          <span>{isCopied ? "Copied" : "Copy"}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                </Fragment>
+              );
+            }
+
+            return (
+              <article key={msg.id} className="turn-system">
+                <div className="turn-system-row">
+                  <span className="turn-system-label">{msg.author_label}</span>
+                  <span className="turn-system-text">{msg.content}</span>
+                  <time className="msg-time" dateTime={msg.created_at}>
+                    {formatRelativeTime(msg.created_at)}
+                  </time>
+                </div>
+              </article>
+            );
+          })}
+
+          {approvals.map((approval) => (
+            <div key={approval.id} className="turn-approval-slot">
+              <ApprovalCard approval={approval} onRespond={onRespondApproval} />
+            </div>
+          ))}
+
+          {activeActivity && activeNick && (
+            <article className="turn-activity" role="status" aria-live="polite">
+              <div className="turn-agent-gutter">
+                <AgentAvatar
+                  agentId={activeActivity.agentId}
+                  name={activeActivity.roleName}
+                  model={activeActivity.model}
+                  active
+                  size="md"
+                />
+              </div>
+              <div className="turn-activity-body">
+                <div className="turn-agent-identity">
+                  <span className="turn-agent-name">
+                    {activeNick.modelLabel ? (
+                      <>
+                        <span className="turn-agent-model-name">{activeNick.modelLabel}</span>{" "}
+                        <span className="turn-agent-role-tag">[{activeNick.roleTag}]</span>
+                      </>
+                    ) : (
+                      activeNick.roleTag
+                    )}
+                  </span>
+                  <span className="turn-agent-handle">@{activeActivity.agentId}</span>
+                </div>
+                <div className="turn-activity-status-row">
+                  <span className="typing-dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </span>
+                  <span className="turn-activity-status">{activeActivity.statusText}</span>
+                  {elapsedSeconds >= 1 && (
+                    <span className="turn-activity-elapsed">· {elapsedSeconds}s</span>
+                  )}
+                </div>
               </div>
             </article>
-          );
-        })}
+          )}
 
-        {approvals.map((approval) => (
-          <div key={approval.id} className="turn-approval-slot">
-            <ApprovalCard approval={approval} onRespond={onRespondApproval} />
-          </div>
-        ))}
-
-        <div ref={endRef} />
+          <div ref={endRef} />
+        </div>
       </div>
+
+      {showMinimap && (
+        <nav className="transcript-minimap" aria-label="Message navigator">
+          {navigableMessages.map((msg) => {
+            const isHuman = msg.author_kind === "human";
+            const isActive = msg.id === activeNavId;
+            const agent = !isHuman ? agentMap.get(msg.author_id) : undefined;
+            const taskOverride = !isHuman && msg.task_id ? taskModelMap.get(msg.task_id) : null;
+            const effectiveModel = taskOverride || agent?.model || "";
+            const sender = isHuman
+              ? "You"
+              : formatAgentNickname(effectiveModel, agent?.name ?? msg.author_id).full;
+            const preview = stripMarkdownPreview(msg.content);
+
+            return (
+              <button
+                key={msg.id}
+                type="button"
+                className={`minimap-item ${isActive ? "minimap-item--active" : ""}`}
+                onClick={() => handleJumpToMessage(msg.id)}
+                onMouseEnter={() => setHoveredNavId(msg.id)}
+                onMouseLeave={() => setHoveredNavId((prev) => (prev === msg.id ? null : prev))}
+                onFocus={() => setHoveredNavId(msg.id)}
+                onBlur={() => setHoveredNavId((prev) => (prev === msg.id ? null : prev))}
+                aria-label={`Jump to ${sender}: ${preview}`}
+                aria-current={isActive ? "location" : undefined}
+              >
+                <span
+                  className={isHuman ? "minimap-mark minimap-mark--human" : "minimap-mark minimap-mark--agent"}
+                  aria-hidden="true"
+                />
+                {hoveredNavId === msg.id && (
+                  <span className="minimap-tooltip" role="tooltip">
+                    <span className="minimap-tooltip-top">
+                      <strong>{sender}</strong>
+                      <span>{formatRelativeTime(msg.created_at)}</span>
+                    </span>
+                    <span className="minimap-tooltip-preview">{preview}</span>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 }

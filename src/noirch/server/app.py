@@ -41,6 +41,7 @@ from noirch.server.schemas import (
     RespondApprovalRequest,
     RespondApprovalResponse,
     ResumeTaskResponse,
+    RolePresetResponse,
     TaskResponse,
     UpdateAgentRequest,
     UpdateWorkspaceSettingsRequest,
@@ -170,6 +171,10 @@ def create_app(
     @app.get("/api/models", response_model=ModelCatalogResponse)
     async def list_models() -> ModelCatalogResponse:
         return await service.list_available_models()
+
+    @app.get("/api/workspace/role-presets", response_model=list[RolePresetResponse])
+    async def list_role_presets() -> list[RolePresetResponse]:
+        return service.list_role_presets()
 
     @app.get("/api/workspace/agents/{agent_id}", response_model=AgentDetailResponse)
     async def get_agent_detail(agent_id: str) -> AgentDetailResponse:

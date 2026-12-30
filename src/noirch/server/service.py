@@ -42,6 +42,7 @@ from noirch.server.schemas import (
     ProjectFileEntryResponse,
     ProjectFilesResponse,
     RecentWorkspaceResponse,
+    RolePresetResponse,
     TaskResponse,
     ToolPermissionsSchema,
     WorkspaceResponse,
@@ -82,6 +83,7 @@ from noirch.workspace.manager import (
     inspect_workspace_dir,
     is_scratch_workspace,
 )
+from noirch.workspace.presets import list_role_presets as get_builtin_role_presets
 from noirch.workspace.recent import RecentWorkspacesStore
 
 _LEADING_MENTION_RE = re.compile(r"^@[A-Za-z0-9_-]+\s+")
@@ -463,6 +465,19 @@ class OrchestratorService:
                 _ = self._recent_store.record(updated)
         self.notify_events()
         return self.get_workspace_response()
+
+    def list_role_presets(self) -> list[RolePresetResponse]:
+        return [
+            RolePresetResponse(
+                id=preset.id,
+                name=preset.name,
+                category=preset.category,
+                role=preset.role,
+                summary=preset.summary,
+                system_prompt=preset.system_prompt,
+            )
+            for preset in get_builtin_role_presets()
+        ]
 
     def get_agent_detail(self, agent_id: str) -> AgentDetailResponse:
         detail = editor_get_agent_detail(self._workspace.root_dir, agent_id)

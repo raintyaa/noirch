@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import type {
   AgentDetailResponse,
   CreateAgentRequest,
+  RolePresetResponse,
   ToolPermissionMode,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
@@ -12,12 +13,22 @@ import { ModelPicker } from "./ModelPicker";
 import { useContainWheelScroll, useStopBackdropWheel } from "../utils/scroll";
 
 const MAX_PROMPT_CHARS = 20_000;
+const QUICK_PRESET_IDS = [
+  "strategist",
+  "critic",
+  "architect",
+  "reviewer",
+  "coder",
+  "researcher",
+  "scriptwriter",
+];
 
 export interface StudioModalProps {
   open: boolean;
   workspace: WorkspaceResponse | null;
   models: string[];
   modelsError: string | null;
+  rolePresets?: RolePresetResponse[];
   initialAgentId: string | null;
   onClose: () => void;
   onRefreshModels: () => Promise<void>;
@@ -35,6 +46,7 @@ export function StudioModal({
   workspace,
   models,
   modelsError,
+  rolePresets = [],
   initialAgentId,
   onClose,
   onRefreshModels,
@@ -53,6 +65,8 @@ export function StudioModal({
   const [agentRole, setAgentRole] = useState("");
   const [agentModel, setAgentModel] = useState("");
   const [agentPrompt, setAgentPrompt] = useState("");
+  const [appliedPresetId, setAppliedPresetId] = useState<string | null>(null);
+  const [appliedPresetName, setAppliedPresetName] = useState<string | null>(null);
 
   const [wsName, setWsName] = useState("");
   const [leadAgentId, setLeadAgentId] = useState("");
@@ -78,11 +92,31 @@ export function StudioModal({
   useStopBackdropWheel(backdropRef, open && Boolean(workspace));
   useContainWheelScroll(panelRef, open && Boolean(workspace));
 
+  const groupedPresets = useMemo(() => {
+    const groups = new Map<string, RolePresetResponse[]>();
+    for (const preset of rolePresets) {
+      const list = groups.get(preset.category) ?? [];
+      list.push(preset);
+      groups.set(preset.category, list);
+    }
+    return Array.from(groups.entries());
+  }, [rolePresets]);
+
+  const quickPresets = useMemo(
+    () =>
+      QUICK_PRESET_IDS.map((id) => rolePresets.find((p) => p.id === id)).filter(
+        (p): p is RolePresetResponse => p !== undefined,
+      ),
+    [rolePresets],
+  );
+
   useEffect(() => {
     if (!open || !workspace) {
       return;
     }
     setError(null);
+    setAppliedPresetId(null);
+    setAppliedPresetName(null);
     setTab("agents");
     setWsName(workspace.name);
     setLeadAgentId(workspace.lead_agent_id);
@@ -173,6 +207,29 @@ export function StudioModal({
     setAgentRole("");
     setAgentModel(models[0] ?? workspace.agents[0]?.model ?? "");
     setAgentPrompt("");
+    setAppliedPresetId(null);
+    setAppliedPresetName(null);
+    setError(null);
+  };
+
+  const applyPreset = (preset: RolePresetResponse) => {
+    if (isNew) {
+      const takenIds = new Set(workspace.agents.map((a) => a.id.toLowerCase()));
+      let candidateId = preset.id;
+      let suffix = 2;
+      while (takenIds.has(candidateId.toLowerCase())) {
+        candidateId = `${preset.id}-${suffix}`;
+        suffix += 1;
+      }
+      setAgentId(candidateId);
+      setAgentName(preset.name);
+    } else if (!agentName.trim()) {
+      setAgentName(preset.name);
+    }
+    setAgentRole(preset.role);
+    setAgentPrompt(preset.system_prompt);
+    setAppliedPresetId(preset.id);
+    setAppliedPresetName(preset.name);
     setError(null);
   };
 
@@ -368,6 +425,8 @@ export function StudioModal({
                     onClick={() => {
                       setIsNew(false);
                       setSelectedId(agent.id);
+                      setAppliedPresetId(null);
+                      setAppliedPresetName(null);
                     }}
                   >
                     <div className="channel-item-top">
@@ -388,6 +447,62 @@ export function StudioModal({
                 <p className="muted-note">Loading agent definition...</p>
               ) : (
                 <>
+                  {rolePresets.length > 0 && (
+                    <div className="preset-picker-box">
+                      <div className="field-group">
+                        <label htmlFor="studio-role-preset">Role Template</label>
+                        <select
+                          id="studio-role-preset"
+                          aria-label="Role template"
+                          className="text-input"
+                          value={appliedPresetId ?? ""}
+                          disabled={busy}
+                          onChange={(e) => {
+                            const chosen = rolePresets.find((p) => p.id === e.target.value);
+                            if (chosen) {
+                              applyPreset(chosen);
+                            }
+                          }}
+                        >
+                          <option value="">Choose a role preset to auto-fill prompt…</option>
+                          {groupedPresets.map(([category, items]) => (
+                            <optgroup key={category} label={category}>
+                              {items.map((preset) => (
+                                <option key={preset.id} value={preset.id}>
+                                  {preset.name} — {preset.summary}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                        </select>
+                      </div>
+
+                      {quickPresets.length > 0 && (
+                        <div className="preset-chip-row" aria-label="Quick role templates">
+                          {quickPresets.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className={`preset-chip ${appliedPresetId === preset.id ? "preset-chip--active" : ""}`}
+                              disabled={busy}
+                              onClick={() => applyPreset(preset)}
+                              title={preset.role}
+                            >
+                              {preset.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
+                      {appliedPresetName && (
+                        <div className="preset-applied-note">
+                          Applied &ldquo;{appliedPresetName}&rdquo; template — review or customize
+                          below, then Save.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="template-grid">
                     <div className="field-group">
                       <label htmlFor="studio-agent-id">Agent ID</label>

@@ -199,6 +199,40 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     models: ["ag/gemini-4-neon-high", "ag/claude-sonnet-5-5", "cx/gpt-6-luna"],
     error: null,
   });
+  const listRolePresets = vi.fn().mockResolvedValue([
+    {
+      id: "strategist",
+      name: "Strategist",
+      category: "Strategy & Product",
+      role: "Leads planning and final drafts",
+      summary: "Plans approach",
+      system_prompt: "You are the Strategist.",
+    },
+    {
+      id: "critic",
+      name: "Critic",
+      category: "Strategy & Product",
+      role: "Reviews drafts for gaps",
+      summary: "Challenges assumptions",
+      system_prompt: "You are the Critic.",
+    },
+    {
+      id: "scriptwriter",
+      name: "Scriptwriter",
+      category: "Design & Content",
+      role: "Writes short-form scripts, voiceovers, and crisp copy",
+      summary: "Crafts hooks, beats, and engaging copy",
+      system_prompt: "You are the Scriptwriter. Respond with a single JSON object.",
+    },
+    {
+      id: "coder",
+      name: "Software Engineer",
+      category: "Engineering",
+      role: "Implements clean, minimal, tested code changes",
+      summary: "Writes code and verifies with tests",
+      system_prompt: "You are the Software Engineer.",
+    },
+  ]);
   const getAgentDetail = vi.fn().mockResolvedValue({
     id: "strategist",
     name: "Strategist",
@@ -243,6 +277,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     openScratchWorkspace,
     initWorkspace,
     listModels,
+    listRolePresets,
     getAgentDetail,
     createAgent,
     updateAgent,
@@ -768,5 +803,134 @@ describe("App workbench (Warm Graphite Studio)", () => {
         screen.getByText("C:\\Users\\User\\AppData\\Local\\noirch\\scratch\\outputs"),
       ).toBeInTheDocument();
     });
+  });
+
+  it("renders MODEL [Role] nicknames, formatted markdown, copy button, and minimap navigator", async () => {
+    const { client } = buildFakeClient();
+    const mdContent = "## Key Takeaways\n\n- **Bold point** with `inline_code`\n- Second item";
+    (client.getTranscript as ReturnType<typeof vi.fn>).mockResolvedValue([
+      MESSAGES[0],
+      {
+        ...MESSAGES[1],
+        content: mdContent,
+      },
+      MESSAGES[2],
+    ]);
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const { container } = render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Gemini 4 Neon High")).toBeInTheDocument();
+    });
+
+    expect(screen.getByText("[Strategist]")).toBeInTheDocument();
+    expect(screen.getByText("Claude Sonnet 5.5")).toBeInTheDocument();
+    expect(screen.getByText("[Critic]")).toBeInTheDocument();
+    expect(screen.queryByText("[Teammate Strategist]")).not.toBeInTheDocument();
+
+    // Markdown rendered into real HTML elements, not raw "##" or "**".
+    expect(screen.getByRole("heading", { level: 2, name: "Key Takeaways" })).toBeInTheDocument();
+    expect(container.querySelector(".markdown-body strong")?.textContent).toBe("Bold point");
+    expect(container.querySelector(".md-inline-code")?.textContent).toBe("inline_code");
+
+    // Copy button below agent reply copies raw markdown and shows Copied.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Copy reply from Gemini 4 Neon High [Strategist]",
+      }),
+    );
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(mdContent);
+      expect(screen.getByText("Copied")).toBeInTheDocument();
+    });
+
+    // Floating minimap renders buttons for human + agent turns.
+    const minimap = screen.getByRole("navigation", { name: "Message navigator" });
+    expect(within(minimap).getAllByRole("button")).toHaveLength(3);
+  });
+
+  it("shows live typing/thinking and tool execution status for running tasks", async () => {
+    const { client } = buildFakeClient();
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (client.listTasks as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { ...TASKS[0], status: "running" },
+    ]);
+    (client.listChannelEvents as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        seq: 1,
+        event_id: "ev-1",
+        type: "tool_call_requested",
+        channel_id: "ch-alpha",
+        task_id: "task-root",
+        timestamp: "2026-12-30T12:00:00Z",
+        payload: { tool: "read_file", args: { path: "hello.py" } },
+      },
+    ]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Reading hello.py…")).toBeInTheDocument();
+    });
+  });
+
+  it("auto-fills Agent ID, Name, Role, and System Prompt when applying a role preset in Studio", async () => {
+    const { client } = buildFakeClient();
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Agent" }));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Role template")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Scriptwriter" }));
+
+    expect((screen.getByLabelText("Agent ID") as HTMLInputElement).value).toBe("scriptwriter");
+    expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("Scriptwriter");
+    expect((screen.getByLabelText("Role") as HTMLInputElement).value).toContain("short-form scripts");
+    expect((screen.getByLabelText(/System Prompt/i) as HTMLTextAreaElement).value).toContain(
+      "You are the Scriptwriter.",
+    );
   });
 });

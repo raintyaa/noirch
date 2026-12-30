@@ -471,6 +471,20 @@ class OrchestrationLoop:
                 repair_feedback=repair_feedback,
                 tools_enabled=self._workspace.tools.enabled,
             )
+            self._repo.append_event(
+                channel_id=channel.id,
+                task_id=task.id,
+                event_type="agent_thinking",
+                payload={
+                    "agent_id": agent.id,
+                    "model": task.model_override or agent.model,
+                    "turn": task.turn_count + 1,
+                    "attempt": attempt + 1,
+                    "reason": "repair_retry" if attempt == 1 else "turn",
+                },
+                now=self._now_fn(),
+            )
+            self._notify()
             self._emit(
                 f"Turn {task.turn_count + 1} for '{agent.id}' on task {task.id}"
                 + (" (repair retry)" if attempt == 1 else "")
@@ -583,6 +597,7 @@ class OrchestrationLoop:
                 payload={"tool": call.tool, "args": call.args},
                 now=now,
             )
+            self._notify()
             mode = evaluate_tool_permission(call.tool, self._workspace.tools)
             if mode is ToolPermissionMode.DENY:
                 self._repo.append_event(
