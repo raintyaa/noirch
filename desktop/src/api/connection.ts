@@ -14,6 +14,11 @@ interface TauriConnectionPayload {
   token?: string;
 }
 
+export interface WindowStatePayload {
+  maximized: boolean;
+  fullscreen: boolean;
+}
+
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765";
 
 export function normalizeBaseUrl(raw: string): string {
@@ -43,6 +48,54 @@ export async function pickNativeFolder(initialDir?: string): Promise<string | nu
     initialDir: initialDir?.trim() || null,
   });
   return typeof selected === "string" && selected.trim() ? selected : null;
+}
+
+export async function minimizeWindow(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return;
+  }
+  await invoke("window_minimize");
+}
+
+export async function toggleMaximizeWindow(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return false;
+  }
+  return invoke<boolean>("window_toggle_maximize");
+}
+
+export async function toggleFullscreenWindow(): Promise<boolean> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return false;
+  }
+  return invoke<boolean>("window_toggle_fullscreen");
+}
+
+export async function closeWindow(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return;
+  }
+  await invoke("window_close");
+}
+
+export async function startDraggingWindow(): Promise<void> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return;
+  }
+  await invoke("window_start_dragging");
+}
+
+export async function getWindowState(): Promise<WindowStatePayload> {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    return { maximized: false, fullscreen: false };
+  }
+  return invoke<WindowStatePayload>("window_get_state");
 }
 
 export async function resolveInitialConnection(): Promise<BackendConnection> {

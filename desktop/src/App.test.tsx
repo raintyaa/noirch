@@ -611,4 +611,41 @@ describe("App workbench (Warm Graphite Studio)", () => {
       expect(appShell).not.toHaveClass("app-shell--modal-open");
     });
   });
+
+  it("renders the 3-piece diagonal-cut Noirch mark and custom frameless window controls", async () => {
+    const { client } = buildFakeClient();
+    const minimize = vi.fn();
+    const toggleMaximize = vi.fn();
+    const close = vi.fn();
+
+    const { container } = render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+        showWindowControls
+        windowActions={{ minimize, toggleMaximize, close }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    const mark = container.querySelector(".noirch-mark-svg");
+    expect(mark).toBeTruthy();
+    expect(mark?.querySelectorAll("path").length).toBe(3);
+
+    fireEvent.click(screen.getByRole("button", { name: "Minimize window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Maximize window" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close window" }));
+
+    expect(minimize).toHaveBeenCalledTimes(1);
+    expect(toggleMaximize).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 });

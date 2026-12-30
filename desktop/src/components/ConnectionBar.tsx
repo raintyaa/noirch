@@ -1,9 +1,12 @@
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, type MouseEvent, useEffect, useState } from "react";
 import {
+  Copy,
+  Minus,
   PanelLeft,
   PanelRight,
   Plug,
   Settings,
+  Square,
   X,
 } from "lucide-react";
 import type { EventStreamStatus } from "../api/events";
@@ -16,10 +19,16 @@ export interface ConnectionBarProps {
   wsStatus: EventStreamStatus;
   sidebarOpen: boolean;
   inspectorOpen: boolean;
+  showWindowControls?: boolean;
+  isMaximized?: boolean;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   onOpenStudio: () => void;
   onConnectManual: (baseUrl: string, token: string) => void;
+  onStartDrag?: () => void;
+  onMinimize?: () => void;
+  onToggleMaximize?: () => void;
+  onCloseWindow?: () => void;
 }
 
 function wsLabel(status: EventStreamStatus): string {
@@ -45,13 +54,18 @@ export function NoirchMark({ size = 18 }: { size?: number }) {
       aria-hidden="true"
       className="noirch-mark-svg"
     >
-      <rect width="24" height="24" rx="5" fill="#ECEAE2" />
-      <path
-        d="M7.2 17.2V6.8h2.25l5.1 6.8V6.8h2.25v10.4h-2.18l-5.17-6.9v6.9H7.2Z"
-        fill="#141411"
-      />
+      <path d="M4 4H9.2L20 20H14.8Z" fill="currentColor" />
+      <path d="M4 9.8L10.9 20H4Z" fill="currentColor" />
+      <path d="M13.1 4H20V14.2Z" fill="currentColor" />
     </svg>
   );
+}
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) {
+    return false;
+  }
+  return Boolean(target.closest("button, input, select, textarea, a, form"));
 }
 
 export function ConnectionBar({
@@ -61,10 +75,16 @@ export function ConnectionBar({
   wsStatus,
   sidebarOpen,
   inspectorOpen,
+  showWindowControls = false,
+  isMaximized = false,
   onToggleSidebar,
   onToggleInspector,
   onOpenStudio,
   onConnectManual,
+  onStartDrag,
+  onMinimize,
+  onToggleMaximize,
+  onCloseWindow,
 }: ConnectionBarProps) {
   const needsManualToken =
     connection !== null && connection.source === "manual" && !connection.token.trim();
@@ -91,6 +111,22 @@ export function ConnectionBar({
     setPopoverOpen(false);
   };
 
+  const handleBarMouseDown = (event: MouseEvent<HTMLElement>) => {
+    if (!showWindowControls || event.button !== 0 || isInteractiveTarget(event.target)) {
+      return;
+    }
+    if (event.detail === 1) {
+      onStartDrag?.();
+    }
+  };
+
+  const handleBarDoubleClick = (event: MouseEvent<HTMLElement>) => {
+    if (!showWindowControls || isInteractiveTarget(event.target)) {
+      return;
+    }
+    onToggleMaximize?.();
+  };
+
   const channelLabel = activeChannel ? (activeChannel.title ?? activeChannel.id) : null;
   const showConnect =
     !connection ||
@@ -99,7 +135,11 @@ export function ConnectionBar({
     wsStatus === "disconnected";
 
   return (
-    <header className="connection-bar">
+    <header
+      className="connection-bar"
+      onMouseDown={handleBarMouseDown}
+      onDoubleClick={handleBarDoubleClick}
+    >
       <div className="connection-brand">
         <button
           type="button"
@@ -113,7 +153,7 @@ export function ConnectionBar({
         </button>
 
         <div className="brand-lockup">
-          <NoirchMark size={18} />
+          <NoirchMark size={17} />
           <span className="brand-title">Noirch</span>
         </div>
 
@@ -180,6 +220,45 @@ export function ConnectionBar({
         >
           <Settings size={15} aria-hidden="true" />
         </button>
+
+        {showWindowControls && (
+          <>
+            <span className="window-controls-sep" aria-hidden="true" />
+            <div className="window-controls" role="group" aria-label="Window controls">
+              <button
+                type="button"
+                className="win-btn"
+                onClick={onMinimize}
+                aria-label="Minimize window"
+                title="Minimize"
+              >
+                <Minus size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="win-btn"
+                onClick={onToggleMaximize}
+                aria-label={isMaximized ? "Restore window" : "Maximize window"}
+                title={isMaximized ? "Restore" : "Maximize"}
+              >
+                {isMaximized ? (
+                  <Copy size={11} aria-hidden="true" />
+                ) : (
+                  <Square size={11} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="win-btn win-btn--close"
+                onClick={onCloseWindow}
+                aria-label="Close window"
+                title="Close"
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {popoverOpen && (

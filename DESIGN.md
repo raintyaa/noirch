@@ -150,7 +150,7 @@ The palette follows a **Restrained** strategy built on warm graphite neutrals, h
 ## Layout
 
 Noirch uses a full-viewport (`100vh`) locked desktop shell:
-- **Top Chrome (`38px`):** Sidebar toggle (`Ctrl+B`), monochrome `N` mark + `Noirch`, single active breadcrumb (`workspace / channel`), quiet `Live` indicator, inspector toggle (`Ctrl+I`), and studio gear icon.
+- **Top Chrome (`38px` frameless titlebar):** Tauri runs with `decorations: false` and `backgroundColor: #141411`, placing drag/double-click-maximize, the 3-piece diagonal-cut geometric `N` mark + `Noirch`, sidebar toggle (`Ctrl+B`), single active breadcrumb (`workspace / channel`), quiet `Live` indicator, inspector toggle (`Ctrl+I`), studio gear icon, and native Minimize/Maximize/Close controls inside one unified 38px bar (`F11` toggles borderless fullscreen).
 - **Left Sidebar (`248px`, collapsible):** Hairline `+ New Run`, live search (`Ctrl+K`), `Pinned`, `Projects` (expanded active workspace with human-readable channel titles + clickable recent workspaces), and anchored `Agent Studio · Models` footer.
 - **Center Stage (`minmax(0, 1fr)`):** Centered readable thread column (`max-width: 720px`) with Group Roster Strip, editorial turns, inline approval cards, and a bottom-anchored 2-tier floating composer (`max-width: 720px`).
 - **Right Inspector (`330px`, collapsible):** Segmented tabs adapting automatically to repo type (`Tasks | Files | Git | Artifacts | Agents` for Git repositories; `Tasks | Files | Artifacts | Agents` for non-Git folders), defaulting to `Agents` (+ `Git Changes` summary when Git is present).

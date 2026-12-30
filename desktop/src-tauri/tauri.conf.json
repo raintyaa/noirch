@@ -13,12 +13,13 @@
     "windows": [
       {
         "label": "main",
-        "title": "Noirch Workbench",
+        "title": "Noirch",
         "width": 1280,
         "height": 820,
         "minWidth": 900,
         "minHeight": 600,
-        "backgroundColor": "#0c0e12"
+        "decorations": false,
+        "backgroundColor": "#141411"
       }
     ],
     "security": {

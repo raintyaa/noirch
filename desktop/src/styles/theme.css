@@ -160,7 +160,7 @@ select:focus-visible {
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* Slim 38px Top Chrome */
+/* Slim 38px Frameless Custom Titlebar */
 .connection-bar {
   position: relative;
   height: var(--topbar-height);
@@ -169,9 +169,10 @@ select:focus-visible {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 12px;
+  padding: 0 0 0 12px;
   background: var(--bg-panel);
   border-bottom: 1px solid var(--border);
+  user-select: none;
 }
 
 .connection-brand {
@@ -186,11 +187,13 @@ select:focus-visible {
   align-items: center;
   gap: 7px;
   flex-shrink: 0;
+  color: var(--text-primary);
 }
 
 .noirch-mark-svg {
   display: block;
   flex-shrink: 0;
+  color: var(--text-primary);
 }
 
 .brand-title {
@@ -235,6 +238,47 @@ select:focus-visible {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  padding-right: 10px;
+  height: 100%;
+}
+
+.window-controls-sep {
+  width: 1px;
+  height: 16px;
+  background: var(--border);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.window-controls {
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+  margin-right: -10px;
+}
+
+.win-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.win-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.win-btn--close:hover {
+  background: var(--semantic-crimson);
+  color: var(--text-primary);
 }
 
 .icon-btn {

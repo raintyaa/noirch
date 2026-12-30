@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { NoirchClient } from "./api/client";
 import {
+  closeWindow,
+  getWindowState,
   isTauriRuntime,
+  minimizeWindow,
   normalizeBaseUrl,
   pickNativeFolder,
   resolveInitialConnection,
+  startDraggingWindow,
+  toggleFullscreenWindow,
+  toggleMaximizeWindow,
 } from "./api/connection";
 import { EventStreamClient, type EventStreamStatus } from "./api/events";
 import type {
@@ -46,6 +52,13 @@ export interface AppProps {
   clientFactory?: (baseUrl: string, token: string) => NoirchClient;
   disableWebSocket?: boolean;
   folderPicker?: (initialDir?: string) => Promise<string | null>;
+  showWindowControls?: boolean;
+  windowActions?: {
+    minimize?: () => void;
+    toggleMaximize?: () => void;
+    close?: () => void;
+    startDrag?: () => void;
+  };
 }
 
 interface BannerState {
@@ -79,6 +92,8 @@ export function App({
   clientFactory = defaultClientFactory,
   disableWebSocket = false,
   folderPicker,
+  showWindowControls,
+  windowActions,
 }: AppProps) {
   const [connection, setConnection] = useState<BackendConnection | null>(
     initialConnection ?? null,
@@ -113,6 +128,9 @@ export function App({
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("agents");
+  const [windowMaximized, setWindowMaximized] = useState(false);
+
+  const isFramelessDesktop = showWindowControls ?? isTauriRuntime();
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
@@ -137,7 +155,38 @@ export function App({
   }, [initialConnection]);
 
   useEffect(() => {
+    if (!isTauriRuntime()) {
+      return;
+    }
+    let active = true;
+    const syncState = () => {
+      void getWindowState()
+        .then((st) => {
+          if (active) {
+            setWindowMaximized(st.maximized);
+          }
+        })
+        .catch(() => {
+          // Ignore transient IPC errors.
+        });
+    };
+    syncState();
+    window.addEventListener("resize", syncState);
+    return () => {
+      active = false;
+      window.removeEventListener("resize", syncState);
+    };
+  }, []);
+
+  useEffect(() => {
     const handleShortcuts = (event: KeyboardEvent) => {
+      if (event.key === "F11" && isTauriRuntime()) {
+        event.preventDefault();
+        void toggleFullscreenWindow().catch(() => {
+          // Ignore fullscreen toggle errors on unsupported hosts.
+        });
+        return;
+      }
       if (!(event.ctrlKey || event.metaKey)) {
         return;
       }
@@ -789,10 +838,44 @@ export function App({
         wsStatus={wsStatus}
         sidebarOpen={sidebarOpen}
         inspectorOpen={inspectorOpen}
+        showWindowControls={isFramelessDesktop}
+        isMaximized={windowMaximized}
         onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
         onToggleInspector={() => setInspectorOpen((prev) => !prev)}
         onOpenStudio={() => handleOpenStudio()}
         onConnectManual={handleConnectManual}
+        onStartDrag={() => {
+          if (windowActions?.startDrag) {
+            windowActions.startDrag();
+          } else {
+            void startDraggingWindow();
+          }
+        }}
+        onMinimize={() => {
+          if (windowActions?.minimize) {
+            windowActions.minimize();
+          } else {
+            void minimizeWindow();
+          }
+        }}
+        onToggleMaximize={() => {
+          if (windowActions?.toggleMaximize) {
+            windowActions.toggleMaximize();
+          } else {
+            void toggleMaximizeWindow()
+              .then((next) => setWindowMaximized(next))
+              .catch(() => {
+                // Ignore maximize errors outside native desktop hosts.
+              });
+          }
+        }}
+        onCloseWindow={() => {
+          if (windowActions?.close) {
+            windowActions.close();
+          } else {
+            void closeWindow();
+          }
+        }}
       />
 
       <div className={gridClass}>
