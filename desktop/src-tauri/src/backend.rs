@@ -158,16 +158,19 @@ pub fn resolve_launcher(explicit_bin: Option<&str>, search_roots: &[PathBuf]) ->
     }
 }
 
-pub fn build_serve_args(workspace: &Path, port: u16) -> Vec<OsString> {
-    vec![
-        OsString::from("serve"),
-        workspace.as_os_str().to_os_string(),
+pub fn build_serve_args(workspace: Option<&Path>, port: u16) -> Vec<OsString> {
+    let mut args = vec![OsString::from("serve")];
+    if let Some(ws) = workspace {
+        args.push(ws.as_os_str().to_os_string());
+    }
+    args.extend([
         OsString::from("--host"),
         OsString::from("127.0.0.1"),
         OsString::from("--port"),
         OsString::from(port.to_string()),
         OsString::from("--skip-model-check"),
-    ]
+    ]);
+    args
 }
 
 fn drain_pipe<R: Read + Send + 'static>(pipe: Option<R>) {
@@ -241,19 +244,22 @@ impl BackendManager {
             .map(PathBuf::from)
             .or_else(parse_workspace_arg);
 
-        let workspace = match discover_workspace(explicit_workspace.as_deref(), &roots) {
-            Some(ws) => ws,
-            None => {
-                return Self {
-                    child: None,
-                    connection: None,
-                    workspace: None,
-                    last_error: Some(
-                        "No workspace.yaml found. Set NOIRCH_WORKSPACE or launch with --workspace <path>."
-                            .to_string(),
-                    ),
-                };
-            }
+        let workspace: Option<PathBuf> = match explicit_workspace.as_deref() {
+            Some(path) => match discover_workspace(Some(path), &[]) {
+                Some(ws) => Some(ws),
+                None => {
+                    return Self {
+                        child: None,
+                        connection: None,
+                        workspace: None,
+                        last_error: Some(
+                            "No workspace.yaml found at explicit workspace path. Check NOIRCH_WORKSPACE or --workspace <path>."
+                                .to_string(),
+                        ),
+                    };
+                }
+            },
+            None => None,
         };
 
         let explicit_bin = env::var("NOIRCH_BIN").ok();
@@ -265,7 +271,7 @@ impl BackendManager {
                 return Self {
                     child: None,
                     connection: None,
-                    workspace: Some(workspace),
+                    workspace,
                     last_error: Some(err),
                 };
             }
@@ -277,7 +283,7 @@ impl BackendManager {
                 return Self {
                     child: None,
                     connection: None,
-                    workspace: Some(workspace),
+                    workspace,
                     last_error: Some(err),
                 };
             }
@@ -286,7 +292,7 @@ impl BackendManager {
         let mut command = Command::new(&launcher.program);
         command
             .args(&launcher.args_prefix)
-            .args(build_serve_args(&workspace, port))
+            .args(build_serve_args(workspace.as_deref(), port))
             .env("NOIRCH_SERVER_TOKEN", &token)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -301,7 +307,7 @@ impl BackendManager {
                 return Self {
                     child: None,
                     connection: None,
-                    workspace: Some(workspace),
+                    workspace,
                     last_error: Some(format!(
                         "Failed to start '{}' serve sidecar: {err}",
                         launcher.program.display()
@@ -326,7 +332,7 @@ impl BackendManager {
                     return Self {
                         child: None,
                         connection: None,
-                        workspace: Some(workspace),
+                        workspace,
                         last_error: Some(detail),
                     };
                 }
@@ -342,7 +348,7 @@ impl BackendManager {
                     return Self {
                         child: None,
                         connection: None,
-                        workspace: Some(workspace),
+                        workspace,
                         last_error: Some(format!("Failed monitoring noirch serve process: {err}")),
                     };
                 }
@@ -362,7 +368,7 @@ impl BackendManager {
             return Self {
                 child: None,
                 connection: None,
-                workspace: Some(workspace),
+                workspace,
                 last_error: Some(detail),
             };
         }
@@ -377,7 +383,7 @@ impl BackendManager {
                 base_url: format!("http://127.0.0.1:{port}"),
                 token,
             }),
-            workspace: Some(workspace),
+            workspace,
             last_error: None,
         }
     }
@@ -578,7 +584,7 @@ mod tests {
     #[test]
     fn build_serve_args_passes_workspace_positionally() {
         let ws = Path::new(r"D:\demo\my-workspace");
-        let args = build_serve_args(ws, 9123);
+        let args = build_serve_args(Some(ws), 9123);
 
         assert_eq!(args[0], OsString::from("serve"));
         assert_eq!(args[1], ws.as_os_str());
@@ -586,6 +592,23 @@ mod tests {
         assert_eq!(
             args[2..],
             [
+                OsString::from("--host"),
+                OsString::from("127.0.0.1"),
+                OsString::from("--port"),
+                OsString::from("9123"),
+                OsString::from("--skip-model-check"),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_serve_args_defaults_to_no_project_scratchpad_when_omitted() {
+        let args = build_serve_args(None, 9123);
+
+        assert_eq!(
+            args,
+            [
+                OsString::from("serve"),
                 OsString::from("--host"),
                 OsString::from("127.0.0.1"),
                 OsString::from("--port"),

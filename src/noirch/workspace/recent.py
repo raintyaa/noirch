@@ -25,18 +25,23 @@ class RecentWorkspaceEntry:
     exists: bool
 
 
-def default_recent_store_path() -> Path:
-    """Resolve the host-level JSON registry path without writing inside any project."""
+def noirch_home_dir() -> Path:
+    """Resolve host-level Noirch data dir (NOIRCH_HOME, LOCALAPPDATA/noirch, or ~/.noirch)."""
     noirch_home = os.environ.get("NOIRCH_HOME", "").strip()
     if noirch_home:
-        return Path(noirch_home).expanduser().resolve() / "recent_workspaces.json"
+        return Path(noirch_home).expanduser().resolve()
 
     if os.name == "nt":
         local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
         if local_app_data:
-            return Path(local_app_data).resolve() / "noirch" / "recent_workspaces.json"
+            return (Path(local_app_data).resolve() / "noirch").resolve()
 
-    return Path.home() / ".noirch" / "recent_workspaces.json"
+    return (Path.home() / ".noirch").resolve()
+
+
+def default_recent_store_path() -> Path:
+    """Resolve the host-level JSON registry path without writing inside any project."""
+    return noirch_home_dir() / "recent_workspaces.json"
 
 
 def _normalize_key(raw_path: str) -> str:

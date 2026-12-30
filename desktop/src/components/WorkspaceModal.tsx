@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FolderOpen, FolderPlus, Search, X } from "lucide-react";
+import { FolderOpen, FolderPlus, Inbox, Search, X } from "lucide-react";
 import type {
   InitWorkspaceRequest,
   InspectWorkspaceResponse,
@@ -13,12 +13,15 @@ import { useContainWheelScroll, useStopBackdropWheel } from "../utils/scroll";
 export interface WorkspaceModalProps {
   open: boolean;
   activeWorkspacePath: string | null;
+  isScratchActive?: boolean;
+  activeOutputsDir?: string | null;
   recentWorkspaces: RecentWorkspace[];
   canBrowseNative: boolean;
   onClose: () => void;
   onPickFolder: () => Promise<string | null>;
   onInspectWorkspace: (path: string) => Promise<InspectWorkspaceResponse>;
   onOpenWorkspace: (path: string) => Promise<void>;
+  onOpenScratch: () => Promise<void>;
   onInitWorkspace: (payload: InitWorkspaceRequest) => Promise<void>;
 }
 
@@ -34,12 +37,15 @@ function basenameFromPath(rawPath: string): string {
 export function WorkspaceModal({
   open,
   activeWorkspacePath,
+  isScratchActive = false,
+  activeOutputsDir = null,
   recentWorkspaces,
   canBrowseNative,
   onClose,
   onPickFolder,
   onInspectWorkspace,
   onOpenWorkspace,
+  onOpenScratch,
   onInitWorkspace,
 }: WorkspaceModalProps) {
   const [folderPath, setFolderPath] = useState("");
@@ -125,6 +131,18 @@ export function WorkspaceModal({
     }
   };
 
+  const handleOpenScratch = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onOpenScratch();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to switch to No Project.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleInit = async () => {
     const targetPath = (inspection?.path ?? folderPath).trim();
     if (!targetPath) {
@@ -188,6 +206,43 @@ export function WorkspaceModal({
           >
             <X size={14} />
           </button>
+        </div>
+
+        <div className="modal-section">
+          <div className="modal-section-label">No Project (Scratchpad)</div>
+          <div className="scratch-modal-card">
+            <div className="recent-item-meta">
+              <div className="recent-item-title">
+                <Inbox size={14} aria-hidden="true" />
+                <span>No Project</span>
+                {isScratchActive && <span className="status-badge status-badge--green">active</span>}
+              </div>
+              <p className="scratch-modal-desc">
+                Standalone conversations without linking a project folder. Approved artifacts are
+                saved automatically under:
+              </p>
+              <span
+                className="recent-item-path"
+                title={
+                  activeOutputsDir
+                    ? cleanDisplayPath(activeOutputsDir)
+                    : "%LOCALAPPDATA%\\noirch\\scratch\\outputs"
+                }
+              >
+                {activeOutputsDir
+                  ? cleanDisplayPath(activeOutputsDir)
+                  : "%LOCALAPPDATA%\\noirch\\scratch\\outputs"}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={busy || isScratchActive}
+              onClick={() => void handleOpenScratch()}
+            >
+              {isScratchActive ? "Active" : "Use No Project"}
+            </button>
+          </div>
         </div>
 
         <div className="modal-section">

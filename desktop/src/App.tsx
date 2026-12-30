@@ -494,7 +494,9 @@ export function App({
       setInspectorTab(nextWorkspace.is_git_repo ? "agents" : "artifacts");
       setBanner({
         tone: "success",
-        text: `Switched to project '${nextWorkspace.name}'.`,
+        text: nextWorkspace.is_scratch
+          ? "Switched to No Project (scratchpad)."
+          : `Switched to project '${nextWorkspace.name}'.`,
       });
       await refreshAll(activeClient, null);
       await loadRecentWorkspaces(activeClient);
@@ -523,6 +525,27 @@ export function App({
       });
     },
     [handleOpenWorkspace],
+  );
+
+  const handleOpenScratchWorkspace = useCallback(
+    async (startFreshRun: boolean) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve first.");
+      }
+      if (workspace?.is_scratch) {
+        setWorkspaceModalOpen(false);
+        if (startFreshRun) {
+          handleNewRun();
+        }
+        return;
+      }
+      const switched = await client.openScratchWorkspace();
+      await resetForWorkspaceSwitch(client, switched);
+      if (startFreshRun) {
+        composerRef.current?.focus();
+      }
+    },
+    [client, workspace?.is_scratch, resetForWorkspaceSwitch, handleNewRun],
   );
 
   const handleInitWorkspace = useCallback(
@@ -934,6 +957,22 @@ export function App({
             onTogglePinChannel={handleTogglePinChannel}
             onDeleteChannel={handleDeleteChannel}
             onNewRun={handleNewRun}
+            onSwitchToScratch={() => {
+              void handleOpenScratchWorkspace(false).catch((err: unknown) => {
+                setBanner({
+                  tone: "error",
+                  text: err instanceof Error ? err.message : "Failed to switch to No Project.",
+                });
+              });
+            }}
+            onNewNoProjectRun={() => {
+              void handleOpenScratchWorkspace(true).catch((err: unknown) => {
+                setBanner({
+                  tone: "error",
+                  text: err instanceof Error ? err.message : "Failed to start No Project run.",
+                });
+              });
+            }}
             onOpenWorkspaceModal={handleOpenWorkspaceModal}
             onSwitchWorkspace={handleSwitchWorkspaceSafe}
             onOpenStudio={() => handleOpenStudio()}
@@ -1015,12 +1054,15 @@ export function App({
       <WorkspaceModal
         open={workspaceModalOpen}
         activeWorkspacePath={workspace?.root_dir ?? null}
+        isScratchActive={Boolean(workspace?.is_scratch)}
+        activeOutputsDir={workspace?.is_scratch ? (workspace.outputs_dir ?? null) : null}
         recentWorkspaces={recentWorkspaces}
         canBrowseNative={Boolean(folderPicker) || isTauriRuntime()}
         onClose={() => setWorkspaceModalOpen(false)}
         onPickFolder={handlePickFolder}
         onInspectWorkspace={handleInspectWorkspace}
         onOpenWorkspace={handleOpenWorkspace}
+        onOpenScratch={() => handleOpenScratchWorkspace(false)}
         onInitWorkspace={handleInitWorkspace}
       />
 

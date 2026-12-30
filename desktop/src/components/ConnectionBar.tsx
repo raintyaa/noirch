@@ -162,7 +162,9 @@ export function ConnectionBar({
             <span className="breadcrumb-sep" aria-hidden="true">
               /
             </span>
-            <span className="breadcrumb-workspace">{workspace.name}</span>
+            <span className="breadcrumb-workspace">
+              {workspace.is_scratch ? "No Project" : workspace.name}
+            </span>
             {channelLabel && (
               <>
                 <span className="breadcrumb-sep" aria-hidden="true">

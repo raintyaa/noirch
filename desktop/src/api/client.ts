@@ -102,6 +102,10 @@ export class NoirchClient {
     return this.request<WorkspaceResponse>("POST", "/api/workspaces/open", { path });
   }
 
+  openScratchWorkspace(): Promise<WorkspaceResponse> {
+    return this.request<WorkspaceResponse>("POST", "/api/workspaces/scratch");
+  }
+
   initWorkspace(payload: InitWorkspaceRequest): Promise<WorkspaceResponse> {
     return this.request<WorkspaceResponse>("POST", "/api/workspaces/init", payload);
   }

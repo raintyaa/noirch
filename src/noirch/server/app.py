@@ -141,6 +141,13 @@ def create_app(
         except WorkspaceLoadError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/workspaces/scratch", response_model=WorkspaceResponse)
+    async def open_scratch_workspace() -> WorkspaceResponse:
+        try:
+            return await service.switch_to_scratch_workspace()
+        except (WorkspaceLoadError, OSError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/workspaces/init", response_model=WorkspaceResponse, status_code=201)
     async def init_workspace_route(body: InitWorkspaceRequest) -> WorkspaceResponse:
         try:

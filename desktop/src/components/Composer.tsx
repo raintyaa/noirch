@@ -173,7 +173,9 @@ export function Composer({
             disabled={disabled}
             title="Switch or open project"
           >
-            <span className="context-chip-name">{workspace ? workspace.name : "No project"}</span>
+            <span className="context-chip-name">
+              {workspace ? (workspace.is_scratch ? "No Project" : workspace.name) : "No project"}
+            </span>
             <ChevronDown size={11} aria-hidden="true" />
           </button>
 

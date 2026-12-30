@@ -454,6 +454,13 @@ export function InspectorPanel({
 
         {activeTab === "artifacts" && (
           <>
+            {workspace?.outputs_dir && (
+              <div className="artifact-storage-path" title={workspace.outputs_dir}>
+                <span className="artifact-storage-label">Artifacts folder:</span>
+                <span className="artifact-storage-value">{workspace.outputs_dir}</span>
+              </div>
+            )}
+
             {artifacts.length === 0 ? (
               <p className="muted-note">No approved artifacts saved yet for this channel.</p>
             ) : (

@@ -119,6 +119,30 @@ describe("NoirchClient", () => {
     expect(JSON.parse(String(openOpts.body))).toEqual({ path: "D:\\other" });
   });
 
+  it("posts to /api/workspaces/scratch for No Project scratchpad", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          name: "No Project",
+          root_dir: "C:\\Users\\User\\AppData\\Local\\noirch\\scratch",
+          outputs_dir: "C:\\Users\\User\\AppData\\Local\\noirch\\scratch\\outputs",
+          is_scratch: true,
+          agents: [],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    const client = new NoirchClient("http://127.0.0.1:8765", "tok");
+    const ws = await client.openScratchWorkspace();
+
+    expect(ws.is_scratch).toBe(true);
+    expect(ws.outputs_dir).toBe("C:\\Users\\User\\AppData\\Local\\noirch\\scratch\\outputs");
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:8765/api/workspaces/scratch");
+    expect(init.method).toBe("POST");
+  });
+
   it("handles listModels, model_override, agent CRUD, and settings update", async () => {
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

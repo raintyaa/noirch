@@ -27,17 +27,22 @@ from noirch.workspace.loader import (
     resolve_confined_path,
 )
 from noirch.workspace.manager import (
+    SCRATCH_WORKSPACE_NAME,
     WorkspaceInspection,
     WorkspaceLayout,
     WorkspaceTemplate,
+    ensure_scratch_workspace,
     init_workspace,
     inspect_workspace_dir,
+    is_scratch_workspace,
+    scratch_workspace_dir,
 )
 from noirch.workspace.recent import (
     MAX_RECENT_WORKSPACES,
     RecentWorkspaceEntry,
     RecentWorkspacesStore,
     default_recent_store_path,
+    noirch_home_dir,
 )
 
 __all__ = [
@@ -46,6 +51,7 @@ __all__ = [
     "FORBIDDEN_TOP_LEVEL_KEYS",
     "MAX_PROMPT_CHARS",
     "MAX_RECENT_WORKSPACES",
+    "SCRATCH_WORKSPACE_NAME",
     "AgentDetail",
     "IsolationError",
     "RecentWorkspaceEntry",
@@ -57,13 +63,17 @@ __all__ = [
     "WorkspaceTemplate",
     "default_recent_store_path",
     "delete_agent",
+    "ensure_scratch_workspace",
     "find_workspace_config_path",
     "get_agent_detail",
     "init_workspace",
     "inspect_workspace_dir",
+    "is_scratch_workspace",
     "load_workspace",
+    "noirch_home_dir",
     "resolve_confined_path",
     "save_agent",
+    "scratch_workspace_dir",
     "task_output_dir",
     "update_agent_partial",
     "update_workspace_settings",

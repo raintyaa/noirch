@@ -44,6 +44,8 @@ class WorkspaceResponse(BaseModel):
     tools: ToolPermissionsSchema = Field(default_factory=ToolPermissionsSchema)
     is_git_repo: bool = False
     git_branch: str | None = None
+    is_scratch: bool = False
+    outputs_dir: str = ""
 
 
 class ModelCheckResponse(BaseModel):

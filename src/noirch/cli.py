@@ -24,6 +24,7 @@ from noirch.server.security import ServerConfig, build_server_config
 from noirch.store.db import initialize_database, open_database
 from noirch.store.repository import StateRepository
 from noirch.workspace.loader import WorkspaceConfig, WorkspaceLoadError, load_workspace
+from noirch.workspace.manager import ensure_scratch_workspace
 
 type AdapterFactory = Callable[[HostConfig, WorkspaceConfig], WorkerAdapter]
 type InputFn = Callable[[str], str]
@@ -236,7 +237,12 @@ def build_parser() -> argparse.ArgumentParser:
         "serve",
         help="Run the authenticated loopback-only local control plane.",
     )
-    serve_p.add_argument("workspace", help="Path to workspace directory.")
+    serve_p.add_argument(
+        "workspace",
+        nargs="?",
+        default=None,
+        help="Optional workspace path (defaults to No Project scratchpad in NOIRCH_HOME).",
+    )
     serve_p.add_argument(
         "--host",
         default="127.0.0.1",
@@ -258,7 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _prepare_runtime(
-    workspace_path: str,
+    workspace_path: str | None,
     *,
     skip_model_check: bool,
     environ: Mapping[str, str] | None,
@@ -266,8 +272,10 @@ def _prepare_runtime(
     err: TextIO,
 ) -> tuple[WorkspaceConfig, WorkerAdapter] | None:
     try:
-        workspace = load_workspace(workspace_path)
-    except WorkspaceLoadError as exc:
+        workspace = (
+            ensure_scratch_workspace() if workspace_path is None else load_workspace(workspace_path)
+        )
+    except (WorkspaceLoadError, OSError) as exc:
         err.write(f"Workspace error: {exc}\n")
         return None
 
@@ -319,7 +327,7 @@ def main(
 
     if command == "check":
         prepared = _prepare_runtime(
-            str(args.workspace),
+            cast(str | None, args.workspace),
             skip_model_check=bool(args.skip_model_check),
             environ=environ,
             adapter_factory=factory,
@@ -347,7 +355,7 @@ def main(
             return 1
 
         prepared = _prepare_runtime(
-            str(args.workspace),
+            cast(str | None, args.workspace),
             skip_model_check=bool(args.skip_model_check),
             environ=environ,
             adapter_factory=factory,
@@ -371,7 +379,7 @@ def main(
 
     if command in {"run", "resume"}:
         prepared = _prepare_runtime(
-            str(args.workspace),
+            cast(str | None, args.workspace),
             skip_model_check=bool(args.skip_model_check),
             environ=environ,
             adapter_factory=factory,

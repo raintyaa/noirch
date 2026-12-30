@@ -77,8 +77,10 @@ from noirch.workspace.loader import WorkspaceConfig, load_workspace
 from noirch.workspace.manager import (
     WorkspaceLayout,
     WorkspaceTemplate,
+    ensure_scratch_workspace,
     init_workspace,
     inspect_workspace_dir,
+    is_scratch_workspace,
 )
 from noirch.workspace.recent import RecentWorkspacesStore
 
@@ -246,8 +248,9 @@ class OrchestratorService:
         reconcile_on_startup(repo)
         self._conn = conn
         self._repo = repo
-        with suppress(OSError):
-            _ = self._recent_store.record(self._workspace)
+        if not is_scratch_workspace(self._workspace.root_dir):
+            with suppress(OSError):
+                _ = self._recent_store.record(self._workspace)
 
     async def _stop_runtime(self) -> None:
         for event in self._cancel_events.values():
@@ -307,6 +310,11 @@ class OrchestratorService:
         )
         return await self.switch_workspace(created.root_dir)
 
+    async def switch_to_scratch_workspace(self) -> WorkspaceResponse:
+        """Ensure the built-in No Project scratchpad exists and switch to it."""
+        scratch_ws = ensure_scratch_workspace()
+        return await self.switch_workspace(scratch_ws.root_dir)
+
     def list_recent_workspaces(self) -> list[RecentWorkspaceResponse]:
         return [
             RecentWorkspaceResponse(
@@ -316,6 +324,7 @@ class OrchestratorService:
                 exists=entry.exists,
             )
             for entry in self._recent_store.list_recent()
+            if not is_scratch_workspace(entry.path)
         ]
 
     def inspect_workspace(self, path: str) -> InspectWorkspaceResponse:
@@ -422,6 +431,8 @@ class OrchestratorService:
             ),
             is_git_repo=is_git_repo,
             git_branch=git_branch,
+            is_scratch=is_scratch_workspace(ws.root_dir),
+            outputs_dir=clean_display_path(ws.outputs_root()),
         )
 
     async def check_models(self) -> ModelCheckResponse:
@@ -447,8 +458,9 @@ class OrchestratorService:
     def _apply_reloaded_workspace(self, updated: WorkspaceConfig) -> WorkspaceResponse:
         self._workspace = updated
         self._agent_names = {agent.id: agent.name for agent in updated.agents}
-        with suppress(OSError):
-            _ = self._recent_store.record(updated)
+        if not is_scratch_workspace(updated.root_dir):
+            with suppress(OSError):
+                _ = self._recent_store.record(updated)
         self.notify_events()
         return self.get_workspace_response()
 

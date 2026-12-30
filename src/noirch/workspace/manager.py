@@ -16,7 +16,9 @@ from noirch.workspace.loader import (
     find_workspace_config_path,
     load_workspace,
 )
+from noirch.workspace.recent import noirch_home_dir
 
+SCRATCH_WORKSPACE_NAME = "No Project"
 WorkspaceTemplate = Literal["coding", "general"]
 WorkspaceLayout = Literal["hidden", "root"]
 
@@ -292,3 +294,32 @@ def init_workspace(
     _atomic_write_text(config_path, yaml_text)
 
     return load_workspace(root)
+
+
+def scratch_workspace_dir() -> Path:
+    """Return the built-in No Project scratchpad directory under NOIRCH_HOME."""
+    return (noirch_home_dir() / "scratch").resolve()
+
+
+def is_scratch_workspace(root_dir: Path | str) -> bool:
+    """Return True when `root_dir` points to the built-in No Project scratchpad."""
+    target_norm = os.path.normcase(str(Path(root_dir).expanduser().resolve()))
+    scratch_norm = os.path.normcase(str(scratch_workspace_dir()))
+    return target_norm == scratch_norm
+
+
+def ensure_scratch_workspace() -> WorkspaceConfig:
+    """Create (if missing) and load the built-in No Project scratchpad workspace."""
+    target = scratch_workspace_dir()
+    if find_workspace_config_path(target) is None:
+        cfg = init_workspace(
+            target,
+            name=SCRATCH_WORKSPACE_NAME,
+            template="general",
+            layout="hidden",
+            create_dir=True,
+        )
+    else:
+        cfg = load_workspace(target)
+    (target / "outputs").mkdir(parents=True, exist_ok=True)
+    return cfg

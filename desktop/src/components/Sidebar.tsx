@@ -6,6 +6,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Inbox,
   Pin,
   Plus,
   Search,
@@ -29,6 +30,8 @@ export interface SidebarProps {
   onTogglePinChannel: (channelId: string) => void;
   onDeleteChannel: (channelId: string) => Promise<void>;
   onNewRun: () => void;
+  onSwitchToScratch: () => void;
+  onNewNoProjectRun: () => void;
   onOpenWorkspaceModal: () => void;
   onSwitchWorkspace: (path: string) => void;
   onOpenStudio: () => void;
@@ -52,15 +55,20 @@ export function Sidebar({
   onTogglePinChannel,
   onDeleteChannel,
   onNewRun,
+  onSwitchToScratch,
+  onNewNoProjectRun,
   onOpenWorkspaceModal,
   onSwitchWorkspace,
   onOpenStudio,
   onCheckModels,
 }: SidebarProps) {
   const [query, setQuery] = useState("");
+  const [scratchExpanded, setScratchExpanded] = useState(true);
   const [activeProjectExpanded, setActiveProjectExpanded] = useState(true);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const isScratchActive = Boolean(workspace?.is_scratch);
 
   const normalizedQuery = query.trim().toLowerCase();
 
@@ -220,6 +228,65 @@ export function Sidebar({
           </section>
         )}
 
+        <section className="sidebar-group" aria-label="No Project">
+          <div className="sidebar-group-header">
+            <span className="sidebar-group-label">No Project</span>
+            <button
+              type="button"
+              className="sidebar-inline-action"
+              onClick={onNewNoProjectRun}
+              aria-label="New No Project run"
+              title="New conversation without project"
+            >
+              <Plus size={13} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="project-tree-node">
+            <button
+              type="button"
+              className={`project-folder-row ${isScratchActive ? "project-folder-row--active" : ""}`}
+              onClick={() => {
+                if (isScratchActive) {
+                  setScratchExpanded((prev) => !prev);
+                } else {
+                  onSwitchToScratch();
+                }
+              }}
+              aria-expanded={isScratchActive ? scratchExpanded : undefined}
+              title={
+                isScratchActive && workspace?.outputs_dir
+                  ? `No Project · Artifacts: ${workspace.outputs_dir}`
+                  : "Standalone conversations (no project folder required)"
+              }
+            >
+              {isScratchActive ? (
+                scratchExpanded ? (
+                  <ChevronDown size={12} className="project-chevron" aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={12} className="project-chevron" aria-hidden="true" />
+                )
+              ) : (
+                <ChevronRight size={12} className="project-chevron" aria-hidden="true" />
+              )}
+              <Inbox size={13} className="project-folder-icon" aria-hidden="true" />
+              <span className="project-folder-name">No Project</span>
+            </button>
+
+            {isScratchActive && scratchExpanded && (
+              <div className="project-children" role="list">
+                {filteredChannels.length === 0 ? (
+                  <p className="sidebar-empty-note">
+                    {normalizedQuery ? "No matching runs." : "No runs yet."}
+                  </p>
+                ) : (
+                  filteredChannels.map((ch) => renderChannelRow(ch, false))
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
         <section className="sidebar-group" aria-label="Projects">
           <div className="sidebar-group-header">
             <span className="sidebar-group-label">Projects</span>
@@ -234,7 +301,7 @@ export function Sidebar({
             </button>
           </div>
 
-          {workspace ? (
+          {workspace && !isScratchActive ? (
             <div className="project-tree-node">
               <button
                 type="button"
@@ -265,14 +332,16 @@ export function Sidebar({
               )}
             </div>
           ) : (
-            <button
-              type="button"
-              className="project-folder-row"
-              onClick={onOpenWorkspaceModal}
-            >
-              <Folder size={13} className="project-folder-icon" aria-hidden="true" />
-              <span className="project-folder-name">Open project…</span>
-            </button>
+            otherProjects.length === 0 && (
+              <button
+                type="button"
+                className="project-folder-row"
+                onClick={onOpenWorkspaceModal}
+              >
+                <Folder size={13} className="project-folder-icon" aria-hidden="true" />
+                <span className="project-folder-name">Open project…</span>
+              </button>
+            )
           )}
 
           {otherProjects.length > 0 && (

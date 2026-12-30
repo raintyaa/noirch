@@ -53,6 +53,14 @@ const WORKSPACE_NON_GIT: WorkspaceResponse = {
   git_branch: null,
 };
 
+const WORKSPACE_SCRATCH: WorkspaceResponse = {
+  ...WORKSPACE_NON_GIT,
+  name: "No Project",
+  root_dir: "C:\\Users\\User\\AppData\\Local\\noirch\\scratch",
+  is_scratch: true,
+  outputs_dir: "C:\\Users\\User\\AppData\\Local\\noirch\\scratch\\outputs",
+};
+
 const CHANNELS: ChannelSummary[] = [
   {
     id: "ch-alpha",
@@ -221,6 +229,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
   });
   const listChannelEvents = vi.fn().mockResolvedValue([]);
 
+  const openScratchWorkspace = vi.fn().mockResolvedValue(WORKSPACE_SCRATCH);
   const client = {
     getHealth: vi.fn().mockResolvedValue({
       status: "ok",
@@ -231,6 +240,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     listRecentWorkspaces,
     inspectWorkspace,
     openWorkspace: vi.fn().mockResolvedValue(workspaceOverride),
+    openScratchWorkspace,
     initWorkspace,
     listModels,
     getAgentDetail,
@@ -268,6 +278,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     respondApproval,
     readArtifact,
     inspectWorkspace,
+    openScratchWorkspace,
     initWorkspace,
     createAgent,
     updateAgent,
@@ -697,6 +708,65 @@ describe("App workbench (Warm Graphite Studio)", () => {
     );
     await waitFor(() => {
       expect(deleteChannel).toHaveBeenCalledWith("ch-alpha");
+    });
+  });
+
+  it("switches to No Project scratchpad from sidebar and shows its artifacts folder", async () => {
+    const { client, openScratchWorkspace } = buildFakeClient();
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "New No Project run" }));
+
+    await waitFor(() => {
+      expect(openScratchWorkspace).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Switched to No Project/i)).toBeInTheDocument();
+    });
+  });
+
+  it("renders No Project scratchpad with outputs_dir caption and without Git UI", async () => {
+    const { client } = buildFakeClient(WORKSPACE_SCRATCH);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("No Project").length).toBeGreaterThan(0);
+    });
+
+    expect(screen.queryByRole("tab", { name: "Git" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("C:\\Users\\User\\AppData\\Local\\noirch\\scratch\\outputs"),
+      ).toBeInTheDocument();
     });
   });
 });

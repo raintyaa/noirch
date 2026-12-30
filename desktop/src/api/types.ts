@@ -50,6 +50,8 @@ export interface WorkspaceResponse {
   tools: ToolPermissions;
   is_git_repo?: boolean;
   git_branch?: string | null;
+  is_scratch?: boolean;
+  outputs_dir?: string;
 }
 
 export interface ModelCheckResponse {
