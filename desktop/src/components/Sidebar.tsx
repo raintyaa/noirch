@@ -1,5 +1,6 @@
 import { type RefObject, useMemo, useState } from "react";
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -10,6 +11,8 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  Trash2,
+  X,
 } from "lucide-react";
 import type { ChannelSummary, RecentWorkspace, WorkspaceResponse } from "../api/types";
 import { cleanDisplayPath, formatRelativeTime } from "../utils/format";
@@ -24,6 +27,7 @@ export interface SidebarProps {
   searchInputRef?: RefObject<HTMLInputElement | null>;
   onSelectChannel: (channelId: string) => void;
   onTogglePinChannel: (channelId: string) => void;
+  onDeleteChannel: (channelId: string) => Promise<void>;
   onNewRun: () => void;
   onOpenWorkspaceModal: () => void;
   onSwitchWorkspace: (path: string) => void;
@@ -46,6 +50,7 @@ export function Sidebar({
   searchInputRef,
   onSelectChannel,
   onTogglePinChannel,
+  onDeleteChannel,
   onNewRun,
   onOpenWorkspaceModal,
   onSwitchWorkspace,
@@ -54,6 +59,8 @@ export function Sidebar({
 }: SidebarProps) {
   const [query, setQuery] = useState("");
   const [activeProjectExpanded, setActiveProjectExpanded] = useState(true);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   const normalizedQuery = query.trim().toLowerCase();
 
@@ -84,6 +91,16 @@ export function Sidebar({
     });
   }, [recentWorkspaces, workspace, normalizedQuery]);
 
+  const handleConfirmDelete = async (channelId: string) => {
+    setDeletingId(channelId);
+    try {
+      await onDeleteChannel(channelId);
+      setConfirmDeleteId(null);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   const renderChannelRow = (channel: ChannelSummary, pinnedView: boolean) => {
     const isSelected = channel.id === selectedChannelId;
     const isPinned = pinnedChannelIds.includes(channel.id);
@@ -91,6 +108,8 @@ export function Sidebar({
     const hasPending = channel.pending_approvals > 0;
     const isActiveStatus =
       channel.root_status === "waiting_approval" || channel.root_status === "paused";
+    const isConfirming = confirmDeleteId === channel.id;
+    const isDeleting = deletingId === channel.id;
 
     return (
       <div
@@ -108,19 +127,58 @@ export function Sidebar({
             <span className="channel-amber-dot" aria-label="Needs attention" />
           )}
           <span className="channel-row-title">{label}</span>
-          <time className="channel-row-time" dateTime={channel.created_at}>
-            {formatRelativeTime(channel.created_at)}
-          </time>
+          {!isConfirming && (
+            <time className="channel-row-time" dateTime={channel.created_at}>
+              {formatRelativeTime(channel.created_at)}
+            </time>
+          )}
         </button>
-        <button
-          type="button"
-          className={`channel-pin-btn ${isPinned ? "channel-pin-btn--pinned" : ""}`}
-          onClick={() => onTogglePinChannel(channel.id)}
-          aria-label={isPinned ? `Unpin ${label}` : `Pin ${label}`}
-          title={isPinned ? "Unpin run" : "Pin run"}
-        >
-          <Pin size={11} aria-hidden="true" />
-        </button>
+
+        {isConfirming ? (
+          <div className="channel-confirm-group">
+            <button
+              type="button"
+              className="channel-confirm-btn channel-confirm-btn--danger"
+              disabled={isDeleting}
+              onClick={() => void handleConfirmDelete(channel.id)}
+              aria-label={`Confirm delete ${label}`}
+              title="Confirm delete"
+            >
+              <Check size={11} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="channel-confirm-btn"
+              disabled={isDeleting}
+              onClick={() => setConfirmDeleteId(null)}
+              aria-label="Cancel delete"
+              title="Cancel"
+            >
+              <X size={11} aria-hidden="true" />
+            </button>
+          </div>
+        ) : (
+          <div className="channel-row-actions">
+            <button
+              type="button"
+              className={`channel-pin-btn ${isPinned ? "channel-pin-btn--pinned" : ""}`}
+              onClick={() => onTogglePinChannel(channel.id)}
+              aria-label={isPinned ? `Unpin ${label}` : `Pin ${label}`}
+              title={isPinned ? "Unpin run" : "Pin run"}
+            >
+              <Pin size={11} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="channel-delete-btn"
+              onClick={() => setConfirmDeleteId(channel.id)}
+              aria-label={`Delete ${label}`}
+              title="Delete run"
+            >
+              <Trash2 size={11} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     );
   };

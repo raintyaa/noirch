@@ -8,6 +8,7 @@ import type {
   ChannelSummary,
   CreateAgentRequest,
   CreateTaskResponse,
+  DeleteChannelResponse,
   EventEnvelope,
   GitStatusResponse,
   HealthResponse,
@@ -172,6 +173,13 @@ export class NoirchClient {
     return this.request<ChannelSummary[]>("GET", "/api/channels");
   }
 
+  deleteChannel(channelId: string): Promise<DeleteChannelResponse> {
+    return this.request<DeleteChannelResponse>(
+      "DELETE",
+      `/api/channels/${encodeURIComponent(channelId)}`,
+    );
+  }
+
   getTranscript(channelId: string): Promise<MessageResponse[]> {
     return this.request<MessageResponse[]>(
       "GET",
@@ -184,11 +192,24 @@ export class NoirchClient {
     return this.request<TaskResponse[]>("GET", `/api/tasks${query}`);
   }
 
-  createTask(request: string, modelOverride?: string | null): Promise<CreateTaskResponse> {
+  createTask(
+    request: string,
+    modelOverride?: string | null,
+    channelId?: string | null,
+  ): Promise<CreateTaskResponse> {
     const cleanedOverride = modelOverride?.trim();
-    const payload = cleanedOverride
-      ? { request, model_override: cleanedOverride }
-      : { request };
+    const cleanedChannel = channelId?.trim();
+    const payload: {
+      request: string;
+      model_override?: string;
+      channel_id?: string;
+    } = { request };
+    if (cleanedOverride) {
+      payload.model_override = cleanedOverride;
+    }
+    if (cleanedChannel) {
+      payload.channel_id = cleanedChannel;
+    }
     return this.request<CreateTaskResponse>("POST", "/api/tasks", payload);
   }
 

@@ -724,6 +724,44 @@ export function App({
     [client],
   );
 
+  const handleDeleteChannel = useCallback(
+    async (channelId: string) => {
+      if (!client) {
+        return;
+      }
+      try {
+        await client.deleteChannel(channelId);
+        if (workspace) {
+          setPinnedChannelIds((prev) => {
+            const next = prev.filter((id) => id !== channelId);
+            try {
+              window.localStorage.setItem(
+                pinStorageKey(workspace.root_dir),
+                JSON.stringify(next),
+              );
+            } catch {
+              // Ignore storage quota errors in restricted webviews.
+            }
+            return next;
+          });
+        }
+        const preferred = selectedChannelRef.current === channelId ? undefined : selectedChannelRef.current;
+        if (selectedChannelRef.current === channelId) {
+          setSelectedChannelId(null);
+          selectedChannelRef.current = null;
+          setSelectedArtifact(null);
+        }
+        await refreshAll(client, preferred);
+      } catch (err) {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to delete channel.",
+        });
+      }
+    },
+    [client, workspace, refreshAll],
+  );
+
   const handleSubmitRequest = useCallback(
     async (requestText: string, modelOverride: string | null) => {
       if (!client) {
@@ -733,7 +771,11 @@ export function App({
       setSubmittingRequest(true);
       setBanner(null);
       try {
-        const created = await client.createTask(requestText, modelOverride);
+        const created = await client.createTask(
+          requestText,
+          modelOverride,
+          selectedChannelRef.current,
+        );
         await refreshAll(client, created.channel_id);
       } catch (err) {
         const message = err instanceof Error ? err.message : "Failed to start task.";
@@ -890,6 +932,7 @@ export function App({
             searchInputRef={sidebarSearchRef}
             onSelectChannel={handleSelectChannel}
             onTogglePinChannel={handleTogglePinChannel}
+            onDeleteChannel={handleDeleteChannel}
             onNewRun={handleNewRun}
             onOpenWorkspaceModal={handleOpenWorkspaceModal}
             onSwitchWorkspace={handleSwitchWorkspaceSafe}
@@ -931,6 +974,7 @@ export function App({
             agents={workspace?.agents ?? []}
             leadAgentId={workspace?.lead_agent_id}
             models={availableModels}
+            isFollowup={Boolean(activeChannel)}
             disabled={!client}
             submitting={submittingRequest}
             textareaRef={composerRef}

@@ -766,30 +766,87 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
-.channel-pin-btn {
+.channel-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+.channel-pin-btn,
+.channel-delete-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  margin-right: 2px;
+  width: 20px;
+  height: 20px;
   border: none;
   border-radius: 4px;
   background: transparent;
   color: var(--text-muted);
   cursor: pointer;
   opacity: 0;
-  transition: opacity 120ms ease, color 120ms ease;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
 .channel-row:hover .channel-pin-btn,
+.channel-row:hover .channel-delete-btn,
 .channel-pin-btn:focus-visible,
+.channel-delete-btn:focus-visible,
 .channel-pin-btn--pinned {
   opacity: 1;
 }
 
+.channel-pin-btn:hover {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
 .channel-pin-btn--pinned {
   color: var(--semantic-amber-text);
+}
+
+.channel-delete-btn:hover {
+  background: var(--semantic-crimson-bg);
+  color: var(--semantic-crimson-text);
+}
+
+.channel-confirm-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+
+.channel-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.channel-confirm-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.channel-confirm-btn--danger {
+  color: var(--semantic-crimson-text);
+  border-color: var(--semantic-crimson-border);
+  background: var(--semantic-crimson-bg);
+}
+
+.channel-confirm-btn--danger:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--semantic-crimson);
 }
 
 .sidebar-empty-note {

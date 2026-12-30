@@ -61,6 +61,12 @@ export interface ModelCheckResponse {
 export interface CreateTaskRequest {
   request: string;
   model_override?: string | null;
+  channel_id?: string | null;
+}
+
+export interface DeleteChannelResponse {
+  channel_id: string;
+  deleted: boolean;
 }
 
 export interface CreateTaskResponse {

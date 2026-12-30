@@ -149,6 +149,10 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     approval_id: "apr-1",
     accepted: true,
   });
+  const deleteChannel = vi.fn().mockResolvedValue({
+    channel_id: "ch-alpha",
+    deleted: true,
+  });
   const listArtifacts = vi.fn().mockResolvedValue([
     { name: "checklist.md", size_bytes: 54 },
   ]);
@@ -240,6 +244,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     listChannelEvents,
     checkModels: vi.fn().mockResolvedValue({ ok: true, missing_models: [], error: null }),
     listChannels: vi.fn().mockResolvedValue(CHANNELS),
+    deleteChannel,
     getTranscript: vi.fn().mockResolvedValue(MESSAGES),
     listTasks: vi.fn().mockResolvedValue(TASKS),
     createTask,
@@ -259,6 +264,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
   return {
     client,
     createTask,
+    deleteChannel,
     respondApproval,
     readArtifact,
     inspectWorkspace,
@@ -335,6 +341,7 @@ describe("App workbench (Warm Graphite Studio)", () => {
       expect(createTask).toHaveBeenCalledWith(
         "@strategist Prepare release notes",
         "cx/gpt-6-luna",
+        "ch-alpha",
       );
     });
 
@@ -647,5 +654,49 @@ describe("App workbench (Warm Graphite Studio)", () => {
     expect(minimize).toHaveBeenCalledTimes(1);
     expect(toggleMaximize).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a new channel after clicking New Run and supports inline channel delete", async () => {
+    const { client, createTask, deleteChannel } = buildFakeClient();
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Launch checklist draft").length).toBeGreaterThan(0);
+    });
+
+    // Follow-up placeholder appears while viewing an existing channel.
+    expect(screen.getByPlaceholderText(/Reply in this thread/i)).toBeInTheDocument();
+
+    // Clicking New Run clears selected channel so next send creates a new channel (null).
+    fireEvent.click(screen.getByRole("button", { name: "New Run" }));
+    expect(screen.getByPlaceholderText(/Start a new run/i)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Task request"), {
+      target: { value: "Brand new topic" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(createTask).toHaveBeenCalledWith("Brand new topic", null, null);
+    });
+
+    // Inline delete confirmation without native alert/confirm popup.
+    fireEvent.click(screen.getByRole("button", { name: "Delete Launch checklist draft" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm delete Launch checklist draft" }),
+    );
+    await waitFor(() => {
+      expect(deleteChannel).toHaveBeenCalledWith("ch-alpha");
+    });
   });
 });

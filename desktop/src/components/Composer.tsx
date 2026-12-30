@@ -22,6 +22,7 @@ export interface ComposerProps {
   agents: AgentSummary[];
   leadAgentId?: string;
   models: string[];
+  isFollowup?: boolean;
   disabled: boolean;
   submitting: boolean;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
@@ -69,6 +70,7 @@ export function Composer({
   agents,
   leadAgentId,
   models,
+  isFollowup = false,
   disabled,
   submitting,
   textareaRef,
@@ -220,7 +222,11 @@ export function Composer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="Ask anything, @ to mention agent, Ctrl+Enter to send"
+          placeholder={
+            isFollowup
+              ? "Reply in this thread, @ to mention agent, Ctrl+Enter to send"
+              : "Start a new run, @ to mention agent, Ctrl+Enter to send"
+          }
           aria-label="Task request"
           disabled={disabled || submitting}
         />
