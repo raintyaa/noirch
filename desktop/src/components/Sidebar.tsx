@@ -1,112 +1,267 @@
-import { FolderOpen, Plus } from "lucide-react";
-import type { ChannelSummary, WorkspaceResponse } from "../api/types";
-import { StatusBadge } from "./StatusBadge";
+import { type RefObject, useMemo, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Pin,
+  Plus,
+  Search,
+  Settings2,
+  ShieldCheck,
+} from "lucide-react";
+import type { ChannelSummary, RecentWorkspace, WorkspaceResponse } from "../api/types";
+import { cleanDisplayPath, formatRelativeTime } from "../utils/format";
 
 export interface SidebarProps {
   workspace: WorkspaceResponse | null;
+  recentWorkspaces: RecentWorkspace[];
   channels: ChannelSummary[];
   selectedChannelId: string | null;
+  pinnedChannelIds: string[];
+  checkingModels: boolean;
+  searchInputRef?: RefObject<HTMLInputElement | null>;
   onSelectChannel: (channelId: string) => void;
+  onTogglePinChannel: (channelId: string) => void;
   onNewRun: () => void;
   onOpenWorkspaceModal: () => void;
+  onSwitchWorkspace: (path: string) => void;
+  onOpenStudio: () => void;
+  onCheckModels: () => void;
 }
 
-function formatShortTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleString(undefined, {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+function samePath(a: string, b: string): boolean {
+  return cleanDisplayPath(a).replace(/\\/g, "/").toLowerCase() ===
+    cleanDisplayPath(b).replace(/\\/g, "/").toLowerCase();
 }
 
 export function Sidebar({
   workspace,
+  recentWorkspaces,
   channels,
   selectedChannelId,
+  pinnedChannelIds,
+  checkingModels,
+  searchInputRef,
   onSelectChannel,
+  onTogglePinChannel,
   onNewRun,
   onOpenWorkspaceModal,
+  onSwitchWorkspace,
+  onOpenStudio,
+  onCheckModels,
 }: SidebarProps) {
-  return (
-    <aside className="sidebar" aria-label="Workspace channels">
-      <div className="sidebar-header">
+  const [query, setQuery] = useState("");
+  const [activeProjectExpanded, setActiveProjectExpanded] = useState(true);
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const filteredChannels = useMemo(() => {
+    if (!normalizedQuery) {
+      return channels;
+    }
+    return channels.filter((ch) => {
+      const label = (ch.title ?? ch.id).toLowerCase();
+      return label.includes(normalizedQuery) || ch.lead_agent_id.toLowerCase().includes(normalizedQuery);
+    });
+  }, [channels, normalizedQuery]);
+
+  const pinnedChannels = useMemo(() => {
+    const pinnedSet = new Set(pinnedChannelIds);
+    return filteredChannels.filter((ch) => pinnedSet.has(ch.id));
+  }, [filteredChannels, pinnedChannelIds]);
+
+  const otherProjects = useMemo(() => {
+    return recentWorkspaces.filter((item) => {
+      if (workspace && samePath(item.path, workspace.root_dir)) {
+        return false;
+      }
+      if (!normalizedQuery) {
+        return true;
+      }
+      return item.name.toLowerCase().includes(normalizedQuery);
+    });
+  }, [recentWorkspaces, workspace, normalizedQuery]);
+
+  const renderChannelRow = (channel: ChannelSummary, pinnedView: boolean) => {
+    const isSelected = channel.id === selectedChannelId;
+    const isPinned = pinnedChannelIds.includes(channel.id);
+    const label = channel.title ?? channel.id;
+    const hasPending = channel.pending_approvals > 0;
+    const isActiveStatus =
+      channel.root_status === "waiting_approval" || channel.root_status === "paused";
+
+    return (
+      <div
+        key={`${pinnedView ? "pin-" : ""}${channel.id}`}
+        className={`channel-row ${isSelected ? "channel-row--active" : ""}`}
+        role="listitem"
+      >
         <button
           type="button"
-          className="workspace-switcher"
-          onClick={onOpenWorkspaceModal}
-          title={workspace ? workspace.root_dir : "Open or create a project folder"}
+          className="channel-row-main"
+          onClick={() => onSelectChannel(channel.id)}
+          title={`${label} · @${channel.lead_agent_id}`}
         >
-          <span className="workspace-switcher-main">
-            <FolderOpen size={14} aria-hidden="true" />
-            <span className="workspace-switcher-name">
-              {workspace ? workspace.name : "Projects"}
-            </span>
-          </span>
-          <span className="workspace-switcher-hint">Switch</span>
+          {(hasPending || isActiveStatus) && (
+            <span className="channel-amber-dot" aria-label="Needs attention" />
+          )}
+          <span className="channel-row-title">{label}</span>
+          <time className="channel-row-time" dateTime={channel.created_at}>
+            {formatRelativeTime(channel.created_at)}
+          </time>
         </button>
+        <button
+          type="button"
+          className={`channel-pin-btn ${isPinned ? "channel-pin-btn--pinned" : ""}`}
+          onClick={() => onTogglePinChannel(channel.id)}
+          aria-label={isPinned ? `Unpin ${label}` : `Pin ${label}`}
+          title={isPinned ? "Unpin run" : "Pin run"}
+        >
+          <Pin size={11} aria-hidden="true" />
+        </button>
+      </div>
+    );
+  };
 
-        <button type="button" className="btn btn-primary" onClick={onNewRun}>
+  const cleanRoot = workspace ? cleanDisplayPath(workspace.root_dir) : "";
+
+  return (
+    <aside className="sidebar" aria-label="Projects and runs">
+      <div className="sidebar-top">
+        <button type="button" className="btn-new-run" onClick={onNewRun}>
           <Plus size={14} aria-hidden="true" />
           <span>New Run</span>
         </button>
-        {workspace && (
-          <div className="sidebar-workspace-meta" title={workspace.root_dir}>
-            {workspace.root_dir}
-          </div>
-        )}
+
+        <div className="sidebar-search">
+          <Search size={13} className="sidebar-search-icon" aria-hidden="true" />
+          <input
+            ref={searchInputRef}
+            type="search"
+            className="sidebar-search-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter runs..."
+            aria-label="Filter runs and projects"
+          />
+          <kbd className="sidebar-kbd" aria-hidden="true">
+            Ctrl+K
+          </kbd>
+        </div>
       </div>
 
-      <div className="sidebar-section-label">Channels ({channels.length})</div>
+      <div className="sidebar-scroll">
+        {pinnedChannels.length > 0 && (
+          <section className="sidebar-group" aria-label="Pinned runs">
+            <div className="sidebar-group-label">Pinned</div>
+            <div className="sidebar-list" role="list">
+              {pinnedChannels.map((ch) => renderChannelRow(ch, true))}
+            </div>
+          </section>
+        )}
 
-      <div className="channel-list" role="list">
-        {channels.length === 0 ? (
-          <p className="muted-note" style={{ padding: "8px 10px" }}>
-            No runs yet. Start a new run from the composer.
-          </p>
-        ) : (
-          channels.map((channel) => {
-            const isSelected = channel.id === selectedChannelId;
-            return (
+        <section className="sidebar-group" aria-label="Projects">
+          <div className="sidebar-group-header">
+            <span className="sidebar-group-label">Projects</span>
+            <button
+              type="button"
+              className="sidebar-inline-action"
+              onClick={onOpenWorkspaceModal}
+              aria-label="Open or create project"
+              title="Open or create project"
+            >
+              <FolderPlus size={13} aria-hidden="true" />
+            </button>
+          </div>
+
+          {workspace ? (
+            <div className="project-tree-node">
               <button
-                key={channel.id}
                 type="button"
-                role="listitem"
-                className={`channel-item ${isSelected ? "channel-item--active" : ""}`}
-                onClick={() => onSelectChannel(channel.id)}
+                className="project-folder-row project-folder-row--active"
+                onClick={() => setActiveProjectExpanded((prev) => !prev)}
+                aria-expanded={activeProjectExpanded}
+                title={cleanRoot}
               >
-                <div className="channel-item-top">
-                  <span className="channel-id" title={channel.id}>
-                    {channel.id}
-                  </span>
-                  {channel.pending_approvals > 0 && (
-                    <span
-                      className="pending-pill"
-                      title={`${channel.pending_approvals} pending approval(s)`}
-                    >
-                      {channel.pending_approvals}
-                    </span>
+                {activeProjectExpanded ? (
+                  <ChevronDown size={12} className="project-chevron" aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={12} className="project-chevron" aria-hidden="true" />
+                )}
+                <FolderOpen size={13} className="project-folder-icon" aria-hidden="true" />
+                <span className="project-folder-name">{workspace.name}</span>
+              </button>
+
+              {activeProjectExpanded && (
+                <div className="project-children" role="list">
+                  {filteredChannels.length === 0 ? (
+                    <p className="sidebar-empty-note">
+                      {normalizedQuery ? "No matching runs." : "No runs yet."}
+                    </p>
+                  ) : (
+                    filteredChannels.map((ch) => renderChannelRow(ch, false))
                   )}
                 </div>
-                <div className="channel-item-meta">
-                  <StatusBadge status={channel.root_status ?? channel.status} />
-                  <span>
-                    {channel.task_count} {channel.task_count === 1 ? "task" : "tasks"}
-                  </span>
-                </div>
-                <div className="channel-item-meta">
-                  <span>@{channel.lead_agent_id}</span>
-                  <span>{formatShortTime(channel.created_at)}</span>
-                </div>
-              </button>
-            );
-          })
-        )}
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="project-folder-row"
+              onClick={onOpenWorkspaceModal}
+            >
+              <Folder size={13} className="project-folder-icon" aria-hidden="true" />
+              <span className="project-folder-name">Open project…</span>
+            </button>
+          )}
+
+          {otherProjects.length > 0 && (
+            <div className="project-recent-list">
+              {otherProjects.map((proj) => (
+                <button
+                  key={proj.path}
+                  type="button"
+                  className="project-folder-row"
+                  onClick={() => onSwitchWorkspace(proj.path)}
+                  disabled={!proj.exists}
+                  title={cleanDisplayPath(proj.path)}
+                >
+                  <ChevronRight size={12} className="project-chevron" aria-hidden="true" />
+                  <Folder size={13} className="project-folder-icon" aria-hidden="true" />
+                  <span className="project-folder-name">{proj.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
+
+      <footer className="sidebar-footer">
+        <button
+          type="button"
+          className="sidebar-footer-btn"
+          onClick={onOpenStudio}
+          disabled={!workspace}
+        >
+          <Settings2 size={13} aria-hidden="true" />
+          <span>Agent Studio</span>
+        </button>
+        <span className="sidebar-footer-dot" aria-hidden="true">
+          ·
+        </span>
+        <button
+          type="button"
+          className="sidebar-footer-btn"
+          onClick={onCheckModels}
+          disabled={!workspace || checkingModels}
+          title="Verify workspace models against 9Router"
+        >
+          <ShieldCheck size={13} aria-hidden="true" />
+          <span>{checkingModels ? "Checking…" : "Models"}</span>
+        </button>
+      </footer>
     </aside>
   );
 }

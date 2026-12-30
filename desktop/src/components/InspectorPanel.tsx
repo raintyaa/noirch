@@ -1,14 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowUp,
-  Bot,
   Check,
   Copy,
   FileCode2,
   Folder,
-  FolderGit2,
-  GitCompareArrows,
-  ListTree,
   Play,
   Plus,
   RefreshCw,
@@ -24,11 +20,12 @@ import type {
   TaskResponse,
   WorkspaceResponse,
 } from "../api/types";
+import { AgentAvatar } from "./AgentAvatar";
 import { DiffViewer } from "./DiffViewer";
 import { ModelPicker } from "./ModelPicker";
 import { StatusBadge } from "./StatusBadge";
 
-export type InspectorTab = "tasks" | "files" | "artifacts" | "agents";
+export type InspectorTab = "tasks" | "files" | "git" | "artifacts" | "agents";
 
 export interface ChannelArtifactItem extends ArtifactSummary {
   taskId: string;
@@ -51,6 +48,8 @@ export interface InspectorPanelProps {
   selectedProjectFile: ProjectFileContentResponse | null;
   loadingProjectFile: boolean;
   gitStatus: GitStatusResponse | null;
+  activeTab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
   onBrowseFiles: (path: string) => Promise<void>;
   onOpenProjectFile: (path: string) => Promise<void>;
   onRefreshGit: () => Promise<void>;
@@ -64,6 +63,11 @@ export interface InspectorPanelProps {
 interface OrderedTask {
   task: TaskResponse;
   depth: number;
+}
+
+interface GitFileLine {
+  code: string;
+  path: string;
 }
 
 function buildTaskTree(tasks: TaskResponse[]): OrderedTask[] {
@@ -88,6 +92,24 @@ function buildTaskTree(tasks: TaskResponse[]): OrderedTask[] {
   };
   visit(null, 0);
   return ordered;
+}
+
+function parseGitStatusLines(statusText: string | undefined): GitFileLine[] {
+  if (!statusText) {
+    return [];
+  }
+  const results: GitFileLine[] = [];
+  for (const rawLine of statusText.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("##")) {
+      continue;
+    }
+    const match = /^([MADRCU?]{1,2})\s+(.+)$/.exec(trimmed);
+    if (match) {
+      results.push({ code: match[1].trim() || "M", path: match[2].trim() });
+    }
+  }
+  return results;
 }
 
 function formatBytes(bytes: number): string {
@@ -131,6 +153,8 @@ export function InspectorPanel({
   selectedProjectFile,
   loadingProjectFile,
   gitStatus,
+  activeTab,
+  onTabChange,
   onBrowseFiles,
   onOpenProjectFile,
   onRefreshGit,
@@ -140,12 +164,22 @@ export function InspectorPanel({
   onQuickChangeAgentModel,
   onOpenStudio,
 }: InspectorPanelProps) {
-  const [activeTab, setActiveTab] = useState<InspectorTab>("tasks");
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [showGitChanges, setShowGitChanges] = useState(false);
 
+  const isGitRepo = Boolean(workspace?.is_git_repo);
   const orderedTasks = useMemo(() => buildTaskTree(tasks), [tasks]);
+  const gitFileLines = useMemo(
+    () => (isGitRepo ? parseGitStatusLines(gitStatus?.status) : []),
+    [isGitRepo, gitStatus?.status],
+  );
+
+  // If workspace switches from Git to non-Git while on Git tab, fall back cleanly to Agents.
+  useEffect(() => {
+    if (!isGitRepo && activeTab === "git") {
+      onTabChange("agents");
+    }
+  }, [isGitRepo, activeTab, onTabChange]);
 
   const handleTaskAction = async (taskId: string, action: (id: string) => Promise<void>) => {
     setBusyTaskId(taskId);
@@ -169,23 +203,29 @@ export function InspectorPanel({
   };
 
   const handleSelectFilesTab = () => {
-    setActiveTab("files");
+    onTabChange("files");
     void onBrowseFiles(currentFilesPath || ".");
+  };
+
+  const handleSelectGitTab = () => {
+    onTabChange("git");
     void onRefreshGit();
   };
 
   return (
     <aside className="inspector" aria-label="Workspace inspector">
-      <div className="inspector-tabs inspector-tabs--four" role="tablist">
+      <div
+        className={`inspector-tabs ${isGitRepo ? "inspector-tabs--five" : "inspector-tabs--four"}`}
+        role="tablist"
+      >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "tasks"}
           className={`inspector-tab ${activeTab === "tasks" ? "inspector-tab--active" : ""}`}
-          onClick={() => setActiveTab("tasks")}
+          onClick={() => onTabChange("tasks")}
         >
-          <ListTree size={13} aria-hidden="true" />
-          <span>Tasks</span>
+          Tasks
         </button>
         <button
           type="button"
@@ -194,28 +234,36 @@ export function InspectorPanel({
           className={`inspector-tab ${activeTab === "files" ? "inspector-tab--active" : ""}`}
           onClick={handleSelectFilesTab}
         >
-          <FolderGit2 size={13} aria-hidden="true" />
-          <span>Files</span>
+          Files
         </button>
+        {isGitRepo && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "git"}
+            className={`inspector-tab ${activeTab === "git" ? "inspector-tab--active" : ""}`}
+            onClick={handleSelectGitTab}
+          >
+            Git
+          </button>
+        )}
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "artifacts"}
           className={`inspector-tab ${activeTab === "artifacts" ? "inspector-tab--active" : ""}`}
-          onClick={() => setActiveTab("artifacts")}
+          onClick={() => onTabChange("artifacts")}
         >
-          <FileCode2 size={13} aria-hidden="true" />
-          <span>Artifacts</span>
+          Artifacts
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === "agents"}
           className={`inspector-tab ${activeTab === "agents" ? "inspector-tab--active" : ""}`}
-          onClick={() => setActiveTab("agents")}
+          onClick={() => onTabChange("agents")}
         >
-          <Bot size={13} aria-hidden="true" />
-          <span>Agents</span>
+          Agents
         </button>
       </div>
 
@@ -243,7 +291,7 @@ export function InspectorPanel({
                     {task.attempts > 0 && <span>attempts: {task.attempts}</span>}
                     {task.model_override && (
                       <span className="task-override-tag" title="Per-task model override">
-                        model: {task.model_override}
+                        {task.model_override}
                       </span>
                     )}
                   </div>
@@ -253,7 +301,7 @@ export function InspectorPanel({
                       {canResume(task.status) && (
                         <button
                           type="button"
-                          className="btn btn-primary btn-sm"
+                          className="btn btn-alabaster btn-sm"
                           disabled={busyTaskId === task.id}
                           onClick={() => void handleTaskAction(task.id, onResumeTask)}
                         >
@@ -287,115 +335,118 @@ export function InspectorPanel({
                 type="button"
                 className="btn btn-sm"
                 aria-label="Go up directory"
-                disabled={currentFilesPath === "." || showGitChanges}
+                disabled={currentFilesPath === "."}
                 onClick={() => void onBrowseFiles(parentPath(currentFilesPath))}
               >
                 <ArrowUp size={12} />
               </button>
-              <button
-                type="button"
-                className={`btn btn-sm ${showGitChanges ? "btn-primary" : ""}`}
-                onClick={() => {
-                  const next = !showGitChanges;
-                  setShowGitChanges(next);
-                  if (next) {
-                    void onRefreshGit();
-                  }
-                }}
-              >
-                <GitCompareArrows size={12} aria-hidden="true" />
-                <span>Git Changes</span>
-              </button>
+              <div className="file-breadcrumb" title={currentFilesPath}>
+                /{currentFilesPath === "." ? "" : currentFilesPath}
+              </div>
               <button
                 type="button"
                 className="btn btn-sm"
                 aria-label="Refresh files"
-                onClick={() => {
-                  if (showGitChanges) {
-                    void onRefreshGit();
-                  } else {
-                    void onBrowseFiles(currentFilesPath || ".");
-                  }
-                }}
+                onClick={() => void onBrowseFiles(currentFilesPath || ".")}
               >
                 <RefreshCw size={12} />
               </button>
             </div>
 
-            {showGitChanges ? (
-              <div className="git-changes-view">
-                {!gitStatus ? (
-                  <p className="muted-note">Loading git status...</p>
-                ) : (
-                  <>
-                    <pre className="artifact-code">{gitStatus.status}</pre>
-                    {gitStatus.diff ? (
-                      <DiffViewer diff={gitStatus.diff} />
-                    ) : (
-                      <p className="muted-note">No uncommitted unified diff.</p>
-                    )}
-                  </>
-                )}
+            {projectFiles.length === 0 ? (
+              <p className="muted-note">Empty folder.</p>
+            ) : (
+              <div className="file-list">
+                {projectFiles.map((entry) => {
+                  const active = selectedProjectFile?.path === entry.path;
+                  return (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      className={`artifact-item ${active ? "artifact-item--active" : ""}`}
+                      onClick={() => {
+                        if (entry.kind === "dir") {
+                          void onBrowseFiles(entry.path);
+                        } else {
+                          void onOpenProjectFile(entry.path);
+                        }
+                      }}
+                    >
+                      <span className="file-item-label">
+                        {entry.kind === "dir" ? (
+                          <Folder size={13} className="file-icon--folder" aria-hidden="true" />
+                        ) : (
+                          <FileCode2 size={13} className="file-icon--file" aria-hidden="true" />
+                        )}
+                        <span className="artifact-item-name">{entry.name}</span>
+                      </span>
+                      <span className="artifact-item-size">
+                        {entry.kind === "dir" ? "dir" : formatBytes(entry.size_bytes)}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
+            )}
+
+            {loadingProjectFile && <p className="muted-note">Loading file…</p>}
+
+            {selectedProjectFile && !loadingProjectFile && (
+              <div className="artifact-viewer">
+                <div className="artifact-viewer-header">
+                  <span title={selectedProjectFile.path}>{selectedProjectFile.path}</span>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => void handleCopyText(selectedProjectFile.content)}
+                  >
+                    {copied ? <Check size={12} /> : <Copy size={12} />}
+                    <span>{copied ? "Copied" : "Copy"}</span>
+                  </button>
+                </div>
+                <pre className="artifact-code">{selectedProjectFile.content}</pre>
+              </div>
+            )}
+          </div>
+        )}
+
+        {activeTab === "git" && isGitRepo && (
+          <div className="git-changes-view">
+            <div className="file-browser-bar">
+              <span className="git-branch-label">
+                {workspace?.git_branch ?? "HEAD"}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="Refresh git status"
+                onClick={() => void onRefreshGit()}
+              >
+                <RefreshCw size={12} />
+                <span>Refresh</span>
+              </button>
+            </div>
+
+            {!gitStatus ? (
+              <p className="muted-note">Loading git status…</p>
             ) : (
               <>
-                <div className="file-breadcrumb" title={currentFilesPath}>
-                  /{currentFilesPath === "." ? "" : currentFilesPath}
-                </div>
-                {projectFiles.length === 0 ? (
-                  <p className="muted-note">Empty folder.</p>
+                {gitFileLines.length > 0 ? (
+                  <div className="git-file-list">
+                    {gitFileLines.map((item) => (
+                      <div key={`${item.code}-${item.path}`} className="git-file-row">
+                        <span className="git-file-path" title={item.path}>
+                          {item.path}
+                        </span>
+                        <span className="git-file-code">{item.code}</span>
+                      </div>
+                    ))}
+                  </div>
                 ) : (
-                  <div className="file-list">
-                    {projectFiles.map((entry) => {
-                      const active = selectedProjectFile?.path === entry.path;
-                      return (
-                        <button
-                          key={entry.path}
-                          type="button"
-                          className={`artifact-item ${active ? "artifact-item--active" : ""}`}
-                          onClick={() => {
-                            if (entry.kind === "dir") {
-                              void onBrowseFiles(entry.path);
-                            } else {
-                              void onOpenProjectFile(entry.path);
-                            }
-                          }}
-                        >
-                          <span className="file-item-label">
-                            {entry.kind === "dir" ? (
-                              <Folder size={13} color="#60a5fa" aria-hidden="true" />
-                            ) : (
-                              <FileCode2 size={13} color="#9aa4b8" aria-hidden="true" />
-                            )}
-                            <span className="artifact-item-name">{entry.name}</span>
-                          </span>
-                          <span className="artifact-item-size">
-                            {entry.kind === "dir" ? "dir" : formatBytes(entry.size_bytes)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <p className="muted-note">Working tree clean.</p>
                 )}
 
-                {loadingProjectFile && <p className="muted-note">Loading file...</p>}
-
-                {selectedProjectFile && !loadingProjectFile && (
-                  <div className="artifact-viewer">
-                    <div className="artifact-viewer-header">
-                      <span title={selectedProjectFile.path}>{selectedProjectFile.path}</span>
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => void handleCopyText(selectedProjectFile.content)}
-                      >
-                        {copied ? <Check size={12} /> : <Copy size={12} />}
-                        <span>{copied ? "Copied" : "Copy"}</span>
-                      </button>
-                    </div>
-                    <pre className="artifact-code">{selectedProjectFile.content}</pre>
-                  </div>
-                )}
+                {gitStatus.diff && <DiffViewer diff={gitStatus.diff} />}
               </>
             )}
           </div>
@@ -426,7 +477,7 @@ export function InspectorPanel({
               })
             )}
 
-            {loadingArtifact && <p className="muted-note">Loading artifact...</p>}
+            {loadingArtifact && <p className="muted-note">Loading artifact…</p>}
 
             {selectedArtifact && !loadingArtifact && (
               <div className="artifact-viewer">
@@ -453,15 +504,52 @@ export function InspectorPanel({
               <p className="muted-note">Connect to a Noirch server to inspect agents.</p>
             ) : (
               <>
+                <div className="inspector-agent-list">
+                  {workspace.agents.map((agent) => (
+                    <div key={agent.id} className="agent-card">
+                      <div className="agent-card-top">
+                        <div className="agent-card-identity">
+                          <AgentAvatar
+                            agentId={agent.id}
+                            name={agent.name}
+                            model={agent.model}
+                            size="sm"
+                          />
+                          <div className="agent-card-labels">
+                            <span className="agent-name">@{agent.id}</span>
+                            <span className="agent-role">{agent.role}</span>
+                          </div>
+                        </div>
+                        <div className="agent-card-actions">
+                          {agent.id === workspace.lead_agent_id && (
+                            <span className="agent-lead-tag">lead</span>
+                          )}
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onOpenStudio(agent.id)}
+                          >
+                            Edit
+                          </button>
+                        </div>
+                      </div>
+                      <ModelPicker
+                        ariaLabel={`Model for ${agent.id}`}
+                        value={agent.model}
+                        models={models}
+                        compact
+                        placement="bottom"
+                        onChange={(nextModel) => {
+                          if (nextModel && nextModel !== agent.model) {
+                            void onQuickChangeAgentModel(agent.id, nextModel);
+                          }
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+
                 <div className="agent-studio-bar">
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => onOpenStudio()}
-                  >
-                    <Settings2 size={12} aria-hidden="true" />
-                    <span>Open Studio</span>
-                  </button>
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -470,70 +558,49 @@ export function InspectorPanel({
                     <Plus size={12} aria-hidden="true" />
                     <span>Add Agent</span>
                   </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => onOpenStudio()}
+                  >
+                    <Settings2 size={12} aria-hidden="true" />
+                    <span>Studio</span>
+                  </button>
                 </div>
 
-                {workspace.agents.map((agent) => (
-                  <div key={agent.id} className="agent-card">
-                    <div className="agent-card-top">
-                      <span className="agent-name">{agent.name}</span>
-                      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                        {agent.id === workspace.lead_agent_id && <StatusBadge status="lead" />}
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => onOpenStudio(agent.id)}
-                        >
-                          Edit
-                        </button>
-                      </div>
+                {isGitRepo && (
+                  <section className="git-summary-section" aria-label="Git changes summary">
+                    <div className="git-summary-header">
+                      <span>Git Changes</span>
+                      <button
+                        type="button"
+                        className="git-summary-link"
+                        onClick={handleSelectGitTab}
+                      >
+                        View diff
+                      </button>
                     </div>
-                    <span className="agent-role">
-                      @{agent.id} · {agent.role}
-                    </span>
-                    <ModelPicker
-                      ariaLabel={`Model for ${agent.id}`}
-                      value={agent.model}
-                      models={models}
-                      compact
-                      onChange={(nextModel) => {
-                        if (nextModel && nextModel !== agent.model) {
-                          void onQuickChangeAgentModel(agent.id, nextModel);
-                        }
-                      }}
-                    />
-                  </div>
-                ))}
-
-                <div className="policy-box">
-                  <div className="policy-row">
-                    <span>Approval gates</span>
-                    <span>{workspace.approval_on.join(", ") || "none"}</span>
-                  </div>
-                  <div className="policy-row">
-                    <span>Coding tools</span>
-                    <span>
-                      {workspace.tools?.enabled
-                        ? `write:${workspace.tools.file_write} / shell:${workspace.tools.shell_exec}`
-                        : "disabled"}
-                    </span>
-                  </div>
-                  <div className="policy-row">
-                    <span>Max turns / task</span>
-                    <span>{workspace.max_turns_per_task}</span>
-                  </div>
-                  <div className="policy-row">
-                    <span>Max hops / request</span>
-                    <span>{workspace.max_hops_per_request}</span>
-                  </div>
-                  <div className="policy-row">
-                    <span>Packet budget</span>
-                    <span>{workspace.packet_char_budget} chars</span>
-                  </div>
-                  <div className="policy-row">
-                    <span>Turn timeout</span>
-                    <span>{workspace.turn_timeout_seconds}s</span>
-                  </div>
-                </div>
+                    {gitFileLines.length === 0 ? (
+                      <p className="muted-note">Clean working tree.</p>
+                    ) : (
+                      <div className="git-file-list">
+                        {gitFileLines.slice(0, 6).map((item) => (
+                          <button
+                            key={`${item.code}-${item.path}`}
+                            type="button"
+                            className="git-file-row git-file-row--interactive"
+                            onClick={handleSelectGitTab}
+                          >
+                            <span className="git-file-path" title={item.path}>
+                              {item.path}
+                            </span>
+                            <span className="git-file-code">{item.code}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
               </>
             )}
           </>

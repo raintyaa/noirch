@@ -32,13 +32,14 @@ import { ConnectionBar } from "./components/ConnectionBar";
 import {
   type ChannelArtifactItem,
   InspectorPanel,
+  type InspectorTab,
   type SelectedArtifactState,
 } from "./components/InspectorPanel";
 import { Sidebar } from "./components/Sidebar";
-import { StatusBadge } from "./components/StatusBadge";
 import { StudioModal } from "./components/StudioModal";
 import { TranscriptView } from "./components/TranscriptView";
 import { WorkspaceModal } from "./components/WorkspaceModal";
+import { cleanDisplayPath } from "./utils/format";
 
 export interface AppProps {
   initialConnection?: BackendConnection;
@@ -56,6 +57,23 @@ function defaultClientFactory(baseUrl: string, token: string): NoirchClient {
   return new NoirchClient(baseUrl, token);
 }
 
+function pinStorageKey(rootDir: string): string {
+  return `noirch.pinned.${cleanDisplayPath(rootDir).toLowerCase()}`;
+}
+
+function readPinnedIds(rootDir: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(pinStorageKey(rootDir));
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function App({
   initialConnection,
   clientFactory = defaultClientFactory,
@@ -69,6 +87,7 @@ export function App({
   const [workspace, setWorkspace] = useState<WorkspaceResponse | null>(null);
   const [channels, setChannels] = useState<ChannelSummary[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [pinnedChannelIds, setPinnedChannelIds] = useState<string[]>([]);
   const [messages, setMessages] = useState<MessageResponse[]>([]);
   const [tasks, setTasks] = useState<TaskResponse[]>([]);
   const [approvals, setApprovals] = useState<ApprovalResponse[]>([]);
@@ -91,8 +110,12 @@ export function App({
     useState<ProjectFileContentResponse | null>(null);
   const [loadingProjectFile, setLoadingProjectFile] = useState(false);
   const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("agents");
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
   const selectedChannelRef = useRef<string | null>(null);
   selectedChannelRef.current = selectedChannelId;
@@ -113,12 +136,61 @@ export function App({
     };
   }, [initialConnection]);
 
+  useEffect(() => {
+    const handleShortcuts = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey)) {
+        return;
+      }
+      const key = event.key.toLowerCase();
+      if (key === "b") {
+        event.preventDefault();
+        setSidebarOpen((prev) => !prev);
+      } else if (key === "i") {
+        event.preventDefault();
+        setInspectorOpen((prev) => !prev);
+      } else if (key === "k") {
+        event.preventDefault();
+        setSidebarOpen(true);
+        window.setTimeout(() => sidebarSearchRef.current?.focus(), 0);
+      }
+    };
+    window.addEventListener("keydown", handleShortcuts);
+    return () => window.removeEventListener("keydown", handleShortcuts);
+  }, []);
+
   const client = useMemo(() => {
     if (!connection || !connection.token.trim()) {
       return null;
     }
     return clientFactory(connection.baseUrl, connection.token);
   }, [connection, clientFactory]);
+
+  const loadRecentWorkspaces = useCallback(async (activeClient?: NoirchClient) => {
+    const target = activeClient ?? client;
+    if (!target) {
+      setRecentWorkspaces([]);
+      return;
+    }
+    try {
+      const items = await target.listRecentWorkspaces();
+      setRecentWorkspaces(items);
+    } catch {
+      // Keep existing recent list if request fails transiently.
+    }
+  }, [client]);
+
+  const loadGitStatus = useCallback(async (activeClient: NoirchClient, isGitRepo?: boolean) => {
+    if (!isGitRepo) {
+      setGitStatus(null);
+      return;
+    }
+    try {
+      const res = await activeClient.getGitStatus();
+      setGitStatus(res);
+    } catch {
+      // Leave previous status untouched on transient error.
+    }
+  }, []);
 
   const loadChannelDetails = useCallback(
     async (activeClient: NoirchClient, channelId: string) => {
@@ -167,6 +239,8 @@ export function App({
         ]);
         setWorkspace(wsRes);
         setChannels(channelsRes);
+        setPinnedChannelIds(readPinnedIds(wsRes.root_dir));
+        void loadGitStatus(activeClient, wsRes.is_git_repo);
 
         const targetChannel =
           preferredChannelId !== undefined
@@ -199,7 +273,7 @@ export function App({
         });
       }
     },
-    [loadChannelDetails],
+    [loadChannelDetails, loadGitStatus],
   );
 
   const loadAvailableModels = useCallback(async (activeClient: NoirchClient) => {
@@ -217,6 +291,7 @@ export function App({
       setWorkspace(null);
       setChannels([]);
       setSelectedChannelId(null);
+      setPinnedChannelIds([]);
       setMessages([]);
       setTasks([]);
       setApprovals([]);
@@ -229,12 +304,14 @@ export function App({
       setGitStatus(null);
       setAvailableModels([]);
       setModelsError(null);
+      setRecentWorkspaces([]);
       return;
     }
     setBanner(null);
     void refreshAll(client);
     void loadAvailableModels(client);
-  }, [client, refreshAll, loadAvailableModels]);
+    void loadRecentWorkspaces(client);
+  }, [client, refreshAll, loadAvailableModels, loadRecentWorkspaces]);
 
   useEffect(() => {
     if (!client || !connection || disableWebSocket) {
@@ -255,6 +332,7 @@ export function App({
           setApprovals([]);
           setArtifacts([]);
           void refreshAll(client, null);
+          void loadRecentWorkspaces(client);
           return;
         }
         if (refreshTimerRef.current !== null) {
@@ -275,7 +353,7 @@ export function App({
       }
       stream.stop();
     };
-  }, [client, connection, disableWebSocket, refreshAll]);
+  }, [client, connection, disableWebSocket, refreshAll, loadRecentWorkspaces]);
 
   const handleSelectChannel = useCallback(
     (channelId: string) => {
@@ -294,22 +372,37 @@ export function App({
     [client, loadChannelDetails],
   );
 
+  const handleTogglePinChannel = useCallback(
+    (channelId: string) => {
+      if (!workspace) {
+        return;
+      }
+      setPinnedChannelIds((prev) => {
+        const next = prev.includes(channelId)
+          ? prev.filter((id) => id !== channelId)
+          : [channelId, ...prev];
+        try {
+          window.localStorage.setItem(pinStorageKey(workspace.root_dir), JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors in restricted webviews.
+        }
+        return next;
+      });
+    },
+    [workspace],
+  );
+
   const handleNewRun = useCallback(() => {
+    setSelectedChannelId(null);
+    selectedChannelRef.current = null;
+    setMessages([]);
+    setTasks([]);
+    setApprovals([]);
+    setChannelEvents([]);
+    setArtifacts([]);
+    setSelectedArtifact(null);
     composerRef.current?.focus();
   }, []);
-
-  const loadRecentWorkspaces = useCallback(async () => {
-    if (!client) {
-      setRecentWorkspaces([]);
-      return;
-    }
-    try {
-      const items = await client.listRecentWorkspaces();
-      setRecentWorkspaces(items);
-    } catch {
-      // Keep existing recent list if request fails transiently.
-    }
-  }, [client]);
 
   const handleOpenWorkspaceModal = useCallback(() => {
     setWorkspaceModalOpen(true);
@@ -349,12 +442,13 @@ export function App({
       setSelectedProjectFile(null);
       setGitStatus(null);
       setWorkspaceModalOpen(false);
+      setInspectorTab(nextWorkspace.is_git_repo ? "agents" : "artifacts");
       setBanner({
         tone: "success",
         text: `Switched to project '${nextWorkspace.name}'.`,
       });
       await refreshAll(activeClient, null);
-      await loadRecentWorkspaces();
+      await loadRecentWorkspaces(activeClient);
     },
     [refreshAll, loadRecentWorkspaces],
   );
@@ -368,6 +462,18 @@ export function App({
       await resetForWorkspaceSwitch(client, switched);
     },
     [client, resetForWorkspaceSwitch],
+  );
+
+  const handleSwitchWorkspaceSafe = useCallback(
+    (path: string) => {
+      void handleOpenWorkspace(path).catch((err: unknown) => {
+        setBanner({
+          tone: "error",
+          text: err instanceof Error ? err.message : "Failed to switch project.",
+        });
+      });
+    },
+    [handleOpenWorkspace],
   );
 
   const handleInitWorkspace = useCallback(
@@ -664,45 +770,50 @@ export function App({
     [channels, selectedChannelId],
   );
 
+  const gridClass = [
+    "workbench-grid",
+    !sidebarOpen ? "workbench-grid--no-sidebar" : "",
+    !inspectorOpen ? "workbench-grid--no-inspector" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div className="app-shell">
       <ConnectionBar
         workspace={workspace}
+        activeChannel={activeChannel}
         connection={connection}
         wsStatus={wsStatus}
-        checkingModels={checkingModels}
-        onCheckModels={() => void handleCheckModels()}
+        sidebarOpen={sidebarOpen}
+        inspectorOpen={inspectorOpen}
+        onToggleSidebar={() => setSidebarOpen((prev) => !prev)}
+        onToggleInspector={() => setInspectorOpen((prev) => !prev)}
+        onOpenStudio={() => handleOpenStudio()}
         onConnectManual={handleConnectManual}
       />
 
-      <div className="workbench-grid">
-        <Sidebar
-          workspace={workspace}
-          channels={channels}
-          selectedChannelId={selectedChannelId}
-          onSelectChannel={handleSelectChannel}
-          onNewRun={handleNewRun}
-          onOpenWorkspaceModal={handleOpenWorkspaceModal}
-        />
+      <div className={gridClass}>
+        {sidebarOpen && (
+          <Sidebar
+            workspace={workspace}
+            recentWorkspaces={recentWorkspaces}
+            channels={channels}
+            selectedChannelId={selectedChannelId}
+            pinnedChannelIds={pinnedChannelIds}
+            checkingModels={checkingModels}
+            searchInputRef={sidebarSearchRef}
+            onSelectChannel={handleSelectChannel}
+            onTogglePinChannel={handleTogglePinChannel}
+            onNewRun={handleNewRun}
+            onOpenWorkspaceModal={handleOpenWorkspaceModal}
+            onSwitchWorkspace={handleSwitchWorkspaceSafe}
+            onOpenStudio={() => handleOpenStudio()}
+            onCheckModels={() => void handleCheckModels()}
+          />
+        )}
 
         <main className="center-pane">
-          <div className="center-header">
-            <div className="center-header-title">
-              {activeChannel ? (
-                <>
-                  <span>Channel</span>
-                  <code>{activeChannel.id}</code>
-                  <StatusBadge status={activeChannel.root_status ?? activeChannel.status} />
-                </>
-              ) : (
-                <span>No channel selected</span>
-              )}
-            </div>
-            {approvals.length > 0 && (
-              <span className="pending-pill">{approvals.length} awaiting approval</span>
-            )}
-          </div>
-
           {banner && (
             <div className={`banner banner--${banner.tone}`} role="alert">
               <span>{banner.text}</span>
@@ -717,46 +828,59 @@ export function App({
           )}
 
           <TranscriptView
+            workspace={workspace}
+            tasks={tasks}
             messages={messages}
             approvals={approvals}
             events={channelEvents}
             hasChannel={Boolean(activeChannel)}
+            onSelectAgent={() => {
+              setInspectorOpen(true);
+              setInspectorTab("agents");
+            }}
             onRespondApproval={handleRespondApproval}
           />
 
           <Composer
+            workspace={workspace}
             agents={workspace?.agents ?? []}
             leadAgentId={workspace?.lead_agent_id}
             models={availableModels}
             disabled={!client}
             submitting={submittingRequest}
             textareaRef={composerRef}
+            onOpenWorkspaceModal={handleOpenWorkspaceModal}
+            onOpenStudio={() => handleOpenStudio()}
             onRefreshModels={() => void handleRefreshModels()}
             onSubmit={handleSubmitRequest}
           />
         </main>
 
-        <InspectorPanel
-          workspace={workspace}
-          tasks={tasks}
-          models={availableModels}
-          artifacts={artifacts}
-          selectedArtifact={selectedArtifact}
-          loadingArtifact={loadingArtifact}
-          currentFilesPath={currentFilesPath}
-          projectFiles={projectFiles}
-          selectedProjectFile={selectedProjectFile}
-          loadingProjectFile={loadingProjectFile}
-          gitStatus={gitStatus}
-          onBrowseFiles={handleBrowseFiles}
-          onOpenProjectFile={handleOpenProjectFile}
-          onRefreshGit={handleRefreshGit}
-          onResumeTask={handleResumeTask}
-          onCancelTask={handleCancelTask}
-          onOpenArtifact={handleOpenArtifact}
-          onQuickChangeAgentModel={handleQuickChangeAgentModel}
-          onOpenStudio={handleOpenStudio}
-        />
+        {inspectorOpen && (
+          <InspectorPanel
+            workspace={workspace}
+            tasks={tasks}
+            models={availableModels}
+            artifacts={artifacts}
+            selectedArtifact={selectedArtifact}
+            loadingArtifact={loadingArtifact}
+            currentFilesPath={currentFilesPath}
+            projectFiles={projectFiles}
+            selectedProjectFile={selectedProjectFile}
+            loadingProjectFile={loadingProjectFile}
+            gitStatus={gitStatus}
+            activeTab={inspectorTab}
+            onTabChange={setInspectorTab}
+            onBrowseFiles={handleBrowseFiles}
+            onOpenProjectFile={handleOpenProjectFile}
+            onRefreshGit={handleRefreshGit}
+            onResumeTask={handleResumeTask}
+            onCancelTask={handleCancelTask}
+            onOpenArtifact={handleOpenArtifact}
+            onQuickChangeAgentModel={handleQuickChangeAgentModel}
+            onOpenStudio={handleOpenStudio}
+          />
+        )}
       </div>
 
       <WorkspaceModal

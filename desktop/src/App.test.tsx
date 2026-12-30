@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { NoirchClient } from "./api/client";
 import type {
@@ -10,7 +10,7 @@ import type {
 } from "./api/types";
 import { App } from "./App";
 
-const WORKSPACE: WorkspaceResponse = {
+const WORKSPACE_GIT: WorkspaceResponse = {
   name: "demo-workspace",
   root_dir: "D:\\demo",
   lead_agent_id: "strategist",
@@ -19,6 +19,8 @@ const WORKSPACE: WorkspaceResponse = {
   max_hops_per_request: 6,
   packet_char_budget: 12000,
   turn_timeout_seconds: 120,
+  is_git_repo: true,
+  git_branch: "main",
   agents: [
     {
       id: "strategist",
@@ -43,6 +45,14 @@ const WORKSPACE: WorkspaceResponse = {
   },
 };
 
+const WORKSPACE_NON_GIT: WorkspaceResponse = {
+  ...WORKSPACE_GIT,
+  name: "kuliah-keamanan-jaringan",
+  root_dir: "D:\\kuliah\\keamanan-jaringan",
+  is_git_repo: false,
+  git_branch: null,
+};
+
 const CHANNELS: ChannelSummary[] = [
   {
     id: "ch-alpha",
@@ -53,6 +63,7 @@ const CHANNELS: ChannelSummary[] = [
     task_count: 1,
     pending_approvals: 1,
     root_status: "waiting_approval",
+    title: "Launch checklist draft",
   },
 ];
 
@@ -94,6 +105,16 @@ const MESSAGES: MessageResponse[] = [
     content: "Proposed checklist is ready for review.",
     created_at: "2026-12-28T08:02:00Z",
   },
+  {
+    id: "msg-3",
+    channel_id: "ch-alpha",
+    task_id: "task-root",
+    author_kind: "agent",
+    author_id: "critic",
+    author_label: "[Teammate Critic]",
+    content: "Looks concise. Consider adding rollback checks.",
+    created_at: "2026-12-28T08:03:00Z",
+  },
 ];
 
 const APPROVALS: ApprovalResponse[] = [
@@ -118,7 +139,7 @@ const APPROVALS: ApprovalResponse[] = [
   },
 ];
 
-function buildFakeClient() {
+function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
   const createTask = vi.fn().mockResolvedValue({
     channel_id: "ch-alpha",
     root_task_id: "task-new",
@@ -142,6 +163,12 @@ function buildFakeClient() {
       last_opened_at: "2026-12-29T08:00:00Z",
       exists: true,
     },
+    {
+      name: "kuliah-metopen",
+      path: "D:\\kuliah\\metopen",
+      last_opened_at: "2026-12-27T08:00:00Z",
+      exists: true,
+    },
   ]);
   const inspectWorkspace = vi.fn().mockResolvedValue({
     path: "D:\\projects\\new-coding-app",
@@ -152,7 +179,7 @@ function buildFakeClient() {
     error: null,
   });
   const initWorkspace = vi.fn().mockResolvedValue({
-    ...WORKSPACE,
+    ...WORKSPACE_GIT,
     name: "new-coding-app",
     root_dir: "D:\\projects\\new-coding-app",
   });
@@ -168,10 +195,10 @@ function buildFakeClient() {
     prompt_file: "agents/strategist.md",
     system_prompt: "You are Strategist.",
   });
-  const createAgent = vi.fn().mockResolvedValue(WORKSPACE);
-  const updateAgent = vi.fn().mockResolvedValue(WORKSPACE);
-  const deleteAgent = vi.fn().mockResolvedValue(WORKSPACE);
-  const updateWorkspaceSettings = vi.fn().mockResolvedValue(WORKSPACE);
+  const createAgent = vi.fn().mockResolvedValue(workspaceOverride);
+  const updateAgent = vi.fn().mockResolvedValue(workspaceOverride);
+  const deleteAgent = vi.fn().mockResolvedValue(workspaceOverride);
+  const updateWorkspaceSettings = vi.fn().mockResolvedValue(workspaceOverride);
   const listProjectFiles = vi.fn().mockResolvedValue({
     path: ".",
     entries: [
@@ -185,7 +212,7 @@ function buildFakeClient() {
   });
   const getGitStatus = vi.fn().mockResolvedValue({
     ok: true,
-    status: "## main",
+    status: "## main\n M hello.py",
     diff: "--- a/hello.py\n+++ b/hello.py\n@@ -1 +1 @@\n-old\n+new\n",
   });
   const listChannelEvents = vi.fn().mockResolvedValue([]);
@@ -194,12 +221,12 @@ function buildFakeClient() {
     getHealth: vi.fn().mockResolvedValue({
       status: "ok",
       version: "0.1.0",
-      workspace: "demo-workspace",
+      workspace: workspaceOverride.name,
     }),
-    getWorkspace: vi.fn().mockResolvedValue(WORKSPACE),
+    getWorkspace: vi.fn().mockResolvedValue(workspaceOverride),
     listRecentWorkspaces,
     inspectWorkspace,
-    openWorkspace: vi.fn().mockResolvedValue(WORKSPACE),
+    openWorkspace: vi.fn().mockResolvedValue(workspaceOverride),
     initWorkspace,
     listModels,
     getAgentDetail,
@@ -241,8 +268,8 @@ function buildFakeClient() {
   };
 }
 
-describe("App workbench", () => {
-  it("loads workspace, renders transcript and handles approval preview, reject, approve, composer, and artifact viewer", async () => {
+describe("App workbench (Warm Graphite Studio)", () => {
+  it("renders group-chat avatars, handoff divider, approvals, custom model popover, and artifacts", async () => {
     const { client, createTask, respondApproval, readArtifact } = buildFakeClient();
 
     render(
@@ -260,20 +287,24 @@ describe("App workbench", () => {
     await waitFor(() => {
       expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
     });
-    expect(screen.getByText("[Human]")).toBeInTheDocument();
-    expect(screen.getByText("[Teammate Strategist]")).toBeInTheDocument();
-    expect(screen.getByText("Approval Gate · Finalize Output")).toBeInTheDocument();
+
+    // Human-readable channel title in sidebar and breadcrumb.
+    expect(screen.getAllByText("Launch checklist draft").length).toBeGreaterThan(0);
+
+    // Group-chat handoff and provider avatars render cleanly.
+    expect(screen.getByText("Handoff → @critic")).toBeInTheDocument();
+    expect(screen.getByText(/replying to @strategist/i)).toBeInTheDocument();
+    expect(screen.getByText("Approval Required · Finalize Draft")).toBeInTheDocument();
 
     // Expand proposed artifact preview inside the inline approval card before approving.
     fireEvent.click(screen.getByRole("button", { name: /checklist\.md/i }));
     expect(screen.getByText(/# Launch Checklist/)).toBeInTheDocument();
 
-    // Reject with feedback flow.
-    fireEvent.click(screen.getByRole("button", { name: "Reject with Feedback" }));
+    // Inline feedback + reject flow.
     fireEvent.change(screen.getByLabelText("Rejection feedback"), {
       target: { value: "Add rollback step." },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Submit Rejection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
 
     await waitFor(() => {
       expect(respondApproval).toHaveBeenCalledWith("apr-1", {
@@ -288,13 +319,11 @@ describe("App workbench", () => {
       expect(respondApproval).toHaveBeenCalledWith("apr-1", { choice: "approve" });
     });
 
-    // Composer @mention chip + per-task model override + submit.
-    await waitFor(() => {
-      expect(screen.getByLabelText("Task model override")).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByLabelText("Task model override"), {
-      target: { value: "cx/gpt-6-luna" },
-    });
+    // Custom ModelPicker popover in composer.
+    fireEvent.click(screen.getByLabelText("Task model override"));
+    const listbox = screen.getByRole("listbox", { name: "Task model override" });
+    fireEvent.click(within(listbox).getByRole("option", { name: "cx/gpt-6-luna" }));
+
     fireEvent.click(screen.getByRole("button", { name: "@strategist" }));
     const textarea = screen.getByLabelText("Task request");
     fireEvent.change(textarea, {
@@ -309,7 +338,8 @@ describe("App workbench", () => {
       );
     });
 
-    // Artifacts tab preview.
+    // Git tab is visible on Git repos; Artifacts tab previews saved artifact.
+    expect(screen.getByRole("tab", { name: "Git" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Artifacts" }));
     await waitFor(() => {
       expect(screen.getByText("54 B")).toBeInTheDocument();
@@ -320,6 +350,31 @@ describe("App workbench", () => {
       expect(readArtifact).toHaveBeenCalledWith("task-root", "checklist.md");
       expect(screen.getByText(/# Saved Launch Checklist/)).toBeInTheDocument();
     });
+  });
+
+  it("hides Git branch chip, Git tab, and Git Changes summary on non-Git college workspaces", async () => {
+    const { client } = buildFakeClient(WORKSPACE_NON_GIT);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("kuliah-keamanan-jaringan").length).toBeGreaterThan(0);
+    });
+
+    expect(screen.queryByRole("tab", { name: "Git" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Git Changes")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Active Git branch")).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "Artifacts" })).toBeInTheDocument();
   });
 
   it("opens WorkspaceModal, browses a folder, and initializes a new coding project", async () => {
@@ -343,7 +398,7 @@ describe("App workbench", () => {
       expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /demo-workspace/i }));
+    fireEvent.click(screen.getByRole("button", { name: "Open or create project" }));
     await waitFor(() => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
@@ -385,7 +440,6 @@ describe("App workbench", () => {
       expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
     });
 
-    fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
     fireEvent.click(screen.getByRole("button", { name: "Add Agent" }));
 
     await waitFor(() => {
@@ -448,7 +502,7 @@ describe("App workbench", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("Approval Gate · Tool Execution (edit_file)")).toBeInTheDocument();
+      expect(screen.getByText("Approval Required · edit_file")).toBeInTheDocument();
     });
     expect(screen.getByText("+VALUE = 42")).toBeInTheDocument();
 
@@ -459,12 +513,44 @@ describe("App workbench", () => {
 
     // Browse project file inside Inspector Files tab.
     fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+    const inspector = screen.getByRole("complementary", { name: "Workspace inspector" });
     await waitFor(() => {
-      expect(screen.getByText("hello.py")).toBeInTheDocument();
+      expect(within(inspector).getByText("hello.py")).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByText("hello.py"));
+    fireEvent.click(within(inspector).getByText("hello.py"));
     await waitFor(() => {
-      expect(screen.getByText(/print\('hello noirch'\)/)).toBeInTheDocument();
+      expect(within(inspector).getByText(/print\('hello noirch'\)/)).toBeInTheDocument();
     });
+  });
+
+  it("toggles sidebar and inspector panes and filters sidebar runs", async () => {
+    const { client } = buildFakeClient();
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("kuliah-metopen")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Filter runs and projects"), {
+      target: { value: "nonexistent" },
+    });
+    expect(screen.getByText("No matching runs.")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle inspector" }));
+    expect(screen.queryByRole("complementary", { name: "Workspace inspector" })).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Toggle sidebar" }));
+    expect(screen.queryByRole("complementary", { name: "Projects and runs" })).not.toBeInTheDocument();
   });
 });

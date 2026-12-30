@@ -48,6 +48,8 @@ export interface WorkspaceResponse {
   turn_timeout_seconds: number;
   agents: AgentSummary[];
   tools: ToolPermissions;
+  is_git_repo?: boolean;
+  git_branch?: string | null;
 }
 
 export interface ModelCheckResponse {
@@ -87,6 +89,7 @@ export interface ChannelSummary {
   task_count: number;
   pending_approvals: number;
   root_status: string | null;
+  title?: string | null;
 }
 
 export interface TaskResponse {
