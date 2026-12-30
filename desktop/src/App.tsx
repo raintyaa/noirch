@@ -778,8 +778,10 @@ export function App({
     .filter(Boolean)
     .join(" ");
 
+  const hasOpenModal = workspaceModalOpen || studioOpen;
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${hasOpenModal ? "app-shell--modal-open" : ""}`}>
       <ConnectionBar
         workspace={workspace}
         activeChannel={activeChannel}

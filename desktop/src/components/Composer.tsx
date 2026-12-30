@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import type { AgentSummary, WorkspaceResponse } from "../api/types";
 import { ModelPicker } from "./ModelPicker";
+import { useContainWheelScroll } from "../utils/scroll";
 
 export interface ComposerProps {
   workspace: WorkspaceResponse | null;
@@ -80,6 +81,9 @@ export function Composer({
   const [modelOverride, setModelOverride] = useState("");
   const [policyOpen, setPolicyOpen] = useState(false);
   const policyRef = useRef<HTMLDivElement | null>(null);
+  const policyPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useContainWheelScroll(policyPopoverRef, policyOpen && Boolean(workspace));
 
   const targetAgent = useMemo(
     () => detectTargetAgent(text, agents, leadAgentId),
@@ -263,7 +267,12 @@ export function Composer({
               </button>
 
               {policyOpen && workspace && (
-                <div className="policy-popover" role="dialog" aria-label="Tool policy">
+                <div
+                  ref={policyPopoverRef}
+                  className="policy-popover"
+                  role="dialog"
+                  aria-label="Tool policy"
+                >
                   <div className="policy-popover-title">Execution Policy</div>
                   <div className="policy-row">
                     <span>Approval gates</span>

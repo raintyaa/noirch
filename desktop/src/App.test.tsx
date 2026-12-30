@@ -553,4 +553,62 @@ describe("App workbench (Warm Graphite Studio)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Toggle sidebar" }));
     expect(screen.queryByRole("complementary", { name: "Projects and runs" })).not.toBeInTheDocument();
   });
+
+  it("locks background scroll while WorkspaceModal is open and contains wheel events at boundaries", async () => {
+    const { client } = buildFakeClient();
+
+    const { container } = render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    const appShell = container.querySelector(".app-shell");
+    expect(appShell).not.toHaveClass("app-shell--modal-open");
+
+    // ModelPicker dropdown wheel boundary containment.
+    fireEvent.click(screen.getByLabelText("Task model override"));
+    const popoverList = screen
+      .getByRole("listbox", { name: "Task model override" })
+      .querySelector(".model-popover-list") as HTMLElement;
+    expect(popoverList).toBeTruthy();
+    Object.defineProperty(popoverList, "scrollHeight", { value: 400, configurable: true });
+    Object.defineProperty(popoverList, "clientHeight", { value: 200, configurable: true });
+    Object.defineProperty(popoverList, "scrollTop", { value: 200, configurable: true });
+    const modelWheelEvent = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+    popoverList.dispatchEvent(modelWheelEvent);
+    expect(modelWheelEvent.defaultPrevented).toBe(true);
+    fireEvent.keyDown(document, { key: "Escape" });
+
+    // WorkspaceModal locks background shell and contains wheel events at bottom of recent-list.
+    fireEvent.click(screen.getByRole("button", { name: "Open or create project" }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+    expect(appShell).toHaveClass("app-shell--modal-open");
+
+    const recentList = document.querySelector(".recent-list") as HTMLElement;
+    expect(recentList).toBeTruthy();
+    Object.defineProperty(recentList, "scrollHeight", { value: 500, configurable: true });
+    Object.defineProperty(recentList, "clientHeight", { value: 240, configurable: true });
+    Object.defineProperty(recentList, "scrollTop", { value: 260, configurable: true });
+    const recentWheelEvent = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
+    recentList.dispatchEvent(recentWheelEvent);
+    expect(recentWheelEvent.defaultPrevented).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Close projects dialog" }));
+    await waitFor(() => {
+      expect(appShell).not.toHaveClass("app-shell--modal-open");
+    });
+  });
 });

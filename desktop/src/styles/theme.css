@@ -70,6 +70,7 @@ body,
   font-family: var(--font-sans);
   font-size: 13.5px;
   line-height: 1.5;
+  overscroll-behavior: none;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -125,7 +126,18 @@ select:focus-visible {
   flex-direction: column;
   height: 100vh;
   overflow: hidden;
+  overscroll-behavior: none;
   background: var(--bg-canvas);
+}
+
+.app-shell--modal-open .workbench-grid {
+  pointer-events: none;
+}
+
+.app-shell--modal-open .sidebar-scroll,
+.app-shell--modal-open .transcript-scroll,
+.app-shell--modal-open .inspector-body {
+  overflow: hidden;
 }
 
 .workbench-grid {
@@ -312,6 +324,7 @@ select:focus-visible {
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-popover);
+  overscroll-behavior: contain;
 }
 
 .popover-title {
@@ -537,6 +550,7 @@ select:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px 8px 12px;
   display: flex;
   flex-direction: column;
@@ -821,6 +835,7 @@ select:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px 20px 18px;
 }
 
@@ -1649,6 +1664,7 @@ select:focus-visible {
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
   box-shadow: var(--shadow-popover);
+  overscroll-behavior: contain;
 }
 
 .policy-popover-title {
@@ -1756,6 +1772,7 @@ select:focus-visible {
   background: var(--bg-surface);
   box-shadow: var(--shadow-popover);
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .model-popover--top {
@@ -1792,6 +1809,7 @@ select:focus-visible {
 .model-popover-list {
   max-height: 240px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 4px;
 }
 
@@ -1900,6 +1918,7 @@ select:focus-visible {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -2260,6 +2279,7 @@ select:focus-visible {
   overflow-x: auto;
   max-height: 360px;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 /* Status Badges */
@@ -2314,6 +2334,7 @@ select:focus-visible {
   justify-content: center;
   padding: 20px;
   background: rgba(10, 10, 8, 0.72);
+  overscroll-behavior: contain;
 }
 
 .modal-panel {
@@ -2324,6 +2345,7 @@ select:focus-visible {
   gap: 14px;
   padding: 18px 20px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
   background: var(--bg-panel);
@@ -2409,6 +2431,10 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 2px;
 }
 
 .recent-item {
@@ -2431,6 +2457,9 @@ select:focus-visible {
 }
 
 .recent-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
@@ -2440,13 +2469,19 @@ select:focus-visible {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .recent-item-meta {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
 }
 
 .studio-layout {
@@ -2459,6 +2494,9 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 380px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .studio-editor {

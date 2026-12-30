@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, RefreshCw, Save, Trash2, X } from "lucide-react";
 import type {
   AgentDetailResponse,
@@ -9,6 +9,7 @@ import type {
   WorkspaceResponse,
 } from "../api/types";
 import { ModelPicker } from "./ModelPicker";
+import { useContainWheelScroll, useStopBackdropWheel } from "../utils/scroll";
 
 const MAX_PROMPT_CHARS = 20_000;
 
@@ -71,6 +72,11 @@ export function StudioModal({
   const [busy, setBusy] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useStopBackdropWheel(backdropRef, open && Boolean(workspace));
+  useContainWheelScroll(panelRef, open && Boolean(workspace));
 
   useEffect(() => {
     if (!open || !workspace) {
@@ -259,6 +265,7 @@ export function StudioModal({
 
   return (
     <div
+      ref={backdropRef}
       className="modal-backdrop"
       role="presentation"
       onClick={() => {
@@ -268,6 +275,7 @@ export function StudioModal({
       }}
     >
       <div
+        ref={panelRef}
         className="modal-panel studio-modal"
         role="dialog"
         aria-modal="true"

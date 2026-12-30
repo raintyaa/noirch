@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FolderOpen, FolderPlus, Search, X } from "lucide-react";
 import type {
   InitWorkspaceRequest,
@@ -7,6 +7,8 @@ import type {
   WorkspaceLayout,
   WorkspaceTemplate,
 } from "../api/types";
+import { cleanDisplayPath } from "../utils/format";
+import { useContainWheelScroll, useStopBackdropWheel } from "../utils/scroll";
 
 export interface WorkspaceModalProps {
   open: boolean;
@@ -47,6 +49,13 @@ export function WorkspaceModal({
   const [layout, setLayout] = useState<WorkspaceLayout>("hidden");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const recentListRef = useRef<HTMLDivElement | null>(null);
+
+  useStopBackdropWheel(backdropRef, open);
+  useContainWheelScroll(panelRef, open);
+  useContainWheelScroll(recentListRef, open && recentWorkspaces.length > 0);
 
   useEffect(() => {
     if (!open) {
@@ -144,6 +153,7 @@ export function WorkspaceModal({
 
   return (
     <div
+      ref={backdropRef}
       className="modal-backdrop"
       role="presentation"
       onClick={() => {
@@ -153,6 +163,7 @@ export function WorkspaceModal({
       }}
     >
       <div
+        ref={panelRef}
         className="modal-panel"
         role="dialog"
         aria-modal="true"
@@ -184,11 +195,12 @@ export function WorkspaceModal({
           {recentWorkspaces.length === 0 ? (
             <p className="muted-note">No recent projects recorded yet.</p>
           ) : (
-            <div className="recent-list">
+            <div ref={recentListRef} className="recent-list">
               {recentWorkspaces.map((item) => {
+                const displayPath = cleanDisplayPath(item.path);
                 const isActive =
                   activeWorkspacePath !== null &&
-                  item.path.toLowerCase() === activeWorkspacePath.toLowerCase();
+                  displayPath.toLowerCase() === cleanDisplayPath(activeWorkspacePath).toLowerCase();
                 return (
                   <div key={item.path} className="recent-item">
                     <div className="recent-item-meta">
@@ -199,8 +211,8 @@ export function WorkspaceModal({
                           <span className="status-badge status-badge--red">missing</span>
                         )}
                       </div>
-                      <span className="recent-item-path" title={item.path}>
-                        {item.path}
+                      <span className="recent-item-path" title={displayPath}>
+                        {displayPath}
                       </span>
                     </div>
                     <button
@@ -272,7 +284,7 @@ export function WorkspaceModal({
             <div className="inspect-result inspect-result--ready">
               <div>
                 <strong>Existing workspace: {inspection.workspace_name}</strong>
-                <div className="recent-item-path">{inspection.path}</div>
+                <div className="recent-item-path">{cleanDisplayPath(inspection.path)}</div>
               </div>
               <button
                 type="button"

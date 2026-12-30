@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { detectModelProvider, providerLabel } from "../utils/format";
+import { useContainWheelScroll } from "../utils/scroll";
 
 export interface ModelPickerProps {
   id?: string;
@@ -31,6 +32,9 @@ export function ModelPicker({
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  useContainWheelScroll(listRef, compact && open);
 
   const options = useMemo(() => {
     const seen = new Set<string>();
@@ -120,6 +124,7 @@ export function ModelPicker({
             className={`model-popover model-popover--${placement}`}
             role="listbox"
             aria-label={ariaLabel}
+            onWheel={(e) => e.stopPropagation()}
           >
             {showSearch && (
               <div className="model-popover-search">
@@ -136,7 +141,7 @@ export function ModelPicker({
               </div>
             )}
 
-            <div className="model-popover-list">
+            <div ref={listRef} className="model-popover-list">
               {allowDefault && (
                 <button
                   type="button"
