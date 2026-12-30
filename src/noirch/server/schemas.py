@@ -42,6 +42,8 @@ class WorkspaceResponse(BaseModel):
     turn_timeout_seconds: int
     agents: list[AgentSummary]
     tools: ToolPermissionsSchema = Field(default_factory=ToolPermissionsSchema)
+    is_git_repo: bool = False
+    git_branch: str | None = None
 
 
 class ModelCheckResponse(BaseModel):
@@ -126,6 +128,7 @@ class ChannelSummary(BaseModel):
     task_count: int
     pending_approvals: int
     root_status: str | None = None
+    title: str | None = None
 
 
 class TaskResponse(BaseModel):

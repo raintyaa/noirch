@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -15,8 +16,10 @@ from noirch.adapters.router_api import RouterCatalogError
 from noirch.domain.models import (
     Approval,
     ApprovalStatus,
+    AuthorKind,
     Channel,
     EventRecord,
+    Message,
     Task,
 )
 from noirch.domain.packets import format_author_label
@@ -78,6 +81,68 @@ from noirch.workspace.manager import (
     inspect_workspace_dir,
 )
 from noirch.workspace.recent import RecentWorkspacesStore
+
+_LEADING_MENTION_RE = re.compile(r"^@[A-Za-z0-9_-]+\s+")
+
+
+def clean_display_path(path: Path | str) -> str:
+    raw = str(path)
+    if raw.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + raw[8:]
+    if raw.startswith("\\\\?\\"):
+        return raw[4:]
+    return raw
+
+
+def detect_git_info(root_dir: Path) -> tuple[bool, str | None]:
+    git_entry = root_dir / ".git"
+    if not git_entry.exists():
+        return False, None
+
+    head_path: Path | None = None
+    if git_entry.is_dir():
+        head_path = git_entry / "HEAD"
+    elif git_entry.is_file():
+        with suppress(OSError):
+            first_line = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+            if first_line.lower().startswith("gitdir:"):
+                gitdir_raw = first_line.split(":", 1)[1].strip()
+                gitdir = Path(gitdir_raw)
+                if not gitdir.is_absolute():
+                    gitdir = (root_dir / gitdir).resolve()
+                head_path = gitdir / "HEAD"
+
+    if head_path is None or not head_path.is_file():
+        return True, None
+
+    try:
+        head_text = head_path.read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        return True, None
+
+    if head_text.startswith("ref:"):
+        ref = head_text.split(":", 1)[1].strip()
+        prefix = "refs/heads/"
+        return True, ref[len(prefix) :] if ref.startswith(prefix) else ref
+
+    if len(head_text) >= 7 and all(ch in "0123456789abcdefABCDEF" for ch in head_text[:7]):
+        return True, head_text[:7]
+
+    return True, None
+
+
+def derive_channel_title(messages: list[Message]) -> str | None:
+    if not messages:
+        return None
+    primary = next((m for m in messages if m.author_kind is AuthorKind.HUMAN), messages[0])
+    collapsed = " ".join(primary.content.split())
+    if not collapsed:
+        return None
+    stripped = _LEADING_MENTION_RE.sub("", collapsed).strip()
+    candidate = stripped if stripped else collapsed
+    if len(candidate) > 64:
+        return candidate[:63].rstrip() + "…"
+    return candidate
 
 
 def _parse_json_object(raw: str) -> dict[str, object]:
@@ -246,7 +311,7 @@ class OrchestratorService:
         return [
             RecentWorkspaceResponse(
                 name=entry.name,
-                path=entry.path,
+                path=clean_display_path(entry.path),
                 last_opened_at=entry.last_opened_at,
                 exists=entry.exists,
             )
@@ -256,7 +321,7 @@ class OrchestratorService:
     def inspect_workspace(self, path: str) -> InspectWorkspaceResponse:
         info = inspect_workspace_dir(path)
         return InspectWorkspaceResponse(
-            path=str(info.path),
+            path=clean_display_path(info.path),
             exists=info.exists,
             is_dir=info.is_dir,
             has_workspace=info.has_workspace,
@@ -334,9 +399,10 @@ class OrchestratorService:
 
     def get_workspace_response(self) -> WorkspaceResponse:
         ws = self._workspace
+        is_git_repo, git_branch = detect_git_info(ws.root_dir)
         return WorkspaceResponse(
             name=ws.name,
-            root_dir=str(ws.root_dir),
+            root_dir=clean_display_path(ws.root_dir),
             lead_agent_id=ws.lead_agent_id,
             approval_on=sorted(ws.approval_on),
             max_turns_per_task=ws.limits.max_turns_per_task,
@@ -354,6 +420,8 @@ class OrchestratorService:
                 max_tool_steps_per_turn=ws.tools.max_tool_steps_per_turn,
                 command_timeout_seconds=ws.tools.command_timeout_seconds,
             ),
+            is_git_repo=is_git_repo,
+            git_branch=git_branch,
         )
 
     async def check_models(self) -> ModelCheckResponse:
@@ -607,6 +675,7 @@ class OrchestratorService:
             tasks = repo.list_tasks(ch.id)
             pending = repo.list_pending_approvals(ch.id)
             root_task = next((t for t in tasks if t.parent_task_id is None), None)
+            title = derive_channel_title(repo.list_messages(ch.id))
             summaries.append(
                 ChannelSummary(
                     id=ch.id,
@@ -617,6 +686,7 @@ class OrchestratorService:
                     task_count=len(tasks),
                     pending_approvals=len(pending),
                     root_status=root_task.status.value if root_task is not None else None,
+                    title=title,
                 )
             )
         return summaries

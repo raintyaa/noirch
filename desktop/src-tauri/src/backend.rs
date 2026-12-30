@@ -72,6 +72,21 @@ pub fn pick_free_loopback_port() -> Result<u16, String> {
     Ok(addr.port())
 }
 
+pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(raw) = path.to_str() {
+            if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+                return PathBuf::from(format!(r"\\{rest}"));
+            }
+            if let Some(rest) = raw.strip_prefix(r"\\?\") {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
+}
+
 fn has_workspace_yaml(dir: &Path) -> bool {
     dir.join("workspace.yaml").is_file()
 }
@@ -79,7 +94,9 @@ fn has_workspace_yaml(dir: &Path) -> bool {
 pub fn discover_workspace(explicit: Option<&Path>, search_roots: &[PathBuf]) -> Option<PathBuf> {
     if let Some(path) = explicit {
         if has_workspace_yaml(path) {
-            return Some(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()));
+            return Some(strip_windows_verbatim_prefix(
+                path.canonicalize().unwrap_or_else(|_| path.to_path_buf()),
+            ));
         }
         return None;
     }
@@ -88,10 +105,16 @@ pub fn discover_workspace(explicit: Option<&Path>, search_roots: &[PathBuf]) -> 
         for ancestor in root.ancestors() {
             let demo = ancestor.join("examples").join("demo-workspace");
             if has_workspace_yaml(&demo) {
-                return Some(demo.canonicalize().unwrap_or(demo));
+                return Some(strip_windows_verbatim_prefix(
+                    demo.canonicalize().unwrap_or(demo),
+                ));
             }
             if has_workspace_yaml(ancestor) {
-                return Some(ancestor.canonicalize().unwrap_or_else(|_| ancestor.to_path_buf()));
+                return Some(strip_windows_verbatim_prefix(
+                    ancestor
+                        .canonicalize()
+                        .unwrap_or_else(|_| ancestor.to_path_buf()),
+                ));
             }
         }
     }
@@ -478,7 +501,11 @@ mod tests {
         let found_explicit = discover_workspace(Some(&explicit_ws), &[]).unwrap();
         assert_eq!(
             found_explicit,
-            explicit_ws.canonicalize().unwrap_or_else(|_| explicit_ws.clone())
+            strip_windows_verbatim_prefix(
+                explicit_ws
+                    .canonicalize()
+                    .unwrap_or_else(|_| explicit_ws.clone())
+            )
         );
 
         let demo_ws = root.join("repo").join("examples").join("demo-workspace");
@@ -488,7 +515,10 @@ mod tests {
         fs::write(demo_ws.join("workspace.yaml"), "name: demo\n").unwrap();
 
         let found_demo = discover_workspace(None, &[nested_child]).unwrap();
-        assert_eq!(found_demo, demo_ws.canonicalize().unwrap_or(demo_ws));
+        assert_eq!(
+            found_demo,
+            strip_windows_verbatim_prefix(demo_ws.canonicalize().unwrap_or(demo_ws))
+        );
 
         let empty_dir = root.join("empty");
         fs::create_dir_all(&empty_dir).unwrap();
@@ -522,6 +552,27 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&empty);
+    }
+
+    #[test]
+    fn strip_windows_verbatim_prefix_normalizes_paths() {
+        let regular = PathBuf::from(r"D:\demo\my-workspace");
+        assert_eq!(
+            strip_windows_verbatim_prefix(regular.clone()),
+            PathBuf::from(r"D:\demo\my-workspace")
+        );
+
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                strip_windows_verbatim_prefix(PathBuf::from(r"\\?\D:\demo\my-workspace")),
+                PathBuf::from(r"D:\demo\my-workspace")
+            );
+            assert_eq!(
+                strip_windows_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\repo")),
+                PathBuf::from(r"\\server\share\repo")
+            );
+        }
     }
 
     #[test]
