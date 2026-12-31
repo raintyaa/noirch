@@ -25,7 +25,9 @@ class HumanRouteResult:
 class AgentRouteDecision:
     """Routing outcome derived strictly from an agent's JSON action/target."""
 
-    kind: Literal["assign_subtask", "reply_to_parent", "transfer_owner", "propose_final"]
+    kind: Literal[
+        "assign_subtask", "reply_to_parent", "transfer_owner", "propose_final", "ask_human"
+    ]
     target_agent_id: str | None
 
 
@@ -79,6 +81,9 @@ def route_agent_action(
 
     Free-text `@mention` tokens inside `output.reply` are intentionally ignored.
     """
+    if output.action is AgentAction.ASK_HUMAN:
+        return AgentRouteDecision(kind="ask_human", target_agent_id=None)
+
     if output.action is AgentAction.ASSIGN:
         target = _require_peer_target(output.target, sender_id=sender_id, valid=valid_agent_ids)
         return AgentRouteDecision(kind="assign_subtask", target_agent_id=target)

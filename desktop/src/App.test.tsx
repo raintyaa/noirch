@@ -262,6 +262,88 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     diff: "--- a/hello.py\n+++ b/hello.py\n@@ -1 +1 @@\n-old\n+new\n",
   });
   const listChannelEvents = vi.fn().mockResolvedValue([]);
+  const getWorkspaceLibrary = vi.fn().mockResolvedValue({
+    library_root: "C:\\Users\\User\\AppData\\Local\\noirch\\library",
+    active_rules: ["builtin:natural-team", "builtin:token-saver"],
+    active_skills: [],
+    rules: [
+      {
+        id: "builtin:natural-team",
+        name: "Natural Team Discussion & Luwes Tone",
+        kind: "rule",
+        category: "Built-in",
+        description: "Conversational luwes tone and debate.",
+        char_count: 600,
+        est_tokens: 150,
+        source: "builtin",
+      },
+      {
+        id: "no-ai-slop",
+        name: "No AI Slop",
+        kind: "rule",
+        category: "Token & Writing",
+        description: "Avoid AI filler and clichés.",
+        char_count: 2400,
+        est_tokens: 600,
+        source: "library",
+      },
+    ],
+    skills: [
+      {
+        id: "caveman",
+        name: "caveman",
+        kind: "skill",
+        category: "Token & Writing",
+        description: "Compact output tokens.",
+        char_count: 4000,
+        est_tokens: 1000,
+        source: "library",
+      },
+      {
+        id: "remotion-best-practices",
+        name: "remotion-best-practices",
+        kind: "skill",
+        category: "Video & Animation",
+        description: "Best practices for Remotion video.",
+        char_count: 3200,
+        est_tokens: 800,
+        source: "library",
+      },
+    ],
+  });
+  const syncWorkspaceLibrary = vi.fn().mockResolvedValue({
+    rules_synced: 4,
+    skills_synced: 40,
+    library_root: "C:\\Users\\User\\AppData\\Local\\noirch\\library",
+  });
+  const getChannelUsage = vi.fn().mockResolvedValue({
+    channel_id: "ch-alpha",
+    total_turns: 3,
+    prompt_tokens: 4200,
+    completion_tokens: 900,
+    total_tokens: 5100,
+    has_estimated: false,
+    last_context_chars: 12000,
+    packet_char_budget: 60000,
+    models: [
+      {
+        model: "ag/gemini-4-neon-high",
+        turns: 2,
+        prompt_tokens: 2800,
+        completion_tokens: 600,
+        total_tokens: 3400,
+        estimated: false,
+      },
+      {
+        model: "ag/claude-sonnet-5-5",
+        turns: 1,
+        prompt_tokens: 1400,
+        completion_tokens: 300,
+        total_tokens: 1700,
+        estimated: false,
+      },
+    ],
+  });
 
   const openScratchWorkspace = vi.fn().mockResolvedValue(WORKSPACE_SCRATCH);
   const client = {
@@ -278,6 +360,9 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     initWorkspace,
     listModels,
     listRolePresets,
+    getWorkspaceLibrary,
+    syncWorkspaceLibrary,
+    getChannelUsage,
     getAgentDetail,
     createAgent,
     updateAgent,
@@ -388,6 +473,7 @@ describe("App workbench (Warm Graphite Studio)", () => {
         "@strategist Prepare release notes",
         "cx/gpt-6-luna",
         "ch-alpha",
+        { active_rules: ["builtin:natural-team", "builtin:token-saver"], active_skills: [] },
       );
     });
 
@@ -733,7 +819,12 @@ describe("App workbench (Warm Graphite Studio)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() => {
-      expect(createTask).toHaveBeenCalledWith("Brand new topic", null, null);
+      expect(createTask).toHaveBeenCalledWith(
+        "Brand new topic",
+        null,
+        null,
+        { active_rules: ["builtin:natural-team", "builtin:token-saver"], active_skills: [] },
+      );
     });
 
     // Inline delete confirmation without native alert/confirm popup.
@@ -932,5 +1023,82 @@ describe("App workbench (Warm Graphite Studio)", () => {
     expect((screen.getByLabelText(/System Prompt/i) as HTMLTextAreaElement).value).toContain(
       "You are the Scriptwriter.",
     );
+  });
+
+  it("renders ask_human question card, per-model Usage tab, and Composer Rules & Skills picker", async () => {
+    const { client, respondApproval, createTask } = buildFakeClient();
+    const questionApproval: ApprovalResponse = {
+      id: "apr-q-1",
+      task_id: "task-root",
+      agent_id: "strategist",
+      action_kind: "ask_human",
+      summary: "Prefer dark editorial or bright playful visual tone?",
+      payload: { question: "Prefer dark editorial or bright playful visual tone?" },
+      status: "pending",
+      feedback: null,
+      created_at: "2026-12-31T01:00:00Z",
+      resolved_at: null,
+    };
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue([questionApproval]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Question for You")).toBeInTheDocument();
+    });
+
+    // Answer ask_human question.
+    fireEvent.change(screen.getByLabelText("Answer for agent"), {
+      target: { value: "Dark editorial" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+    await waitFor(() => {
+      expect(respondApproval).toHaveBeenCalledWith("apr-q-1", {
+        choice: "approve",
+        feedback: "Dark editorial",
+      });
+    });
+
+    // Token Usage tab shows per-model breakdown.
+    fireEvent.click(screen.getByRole("tab", { name: "Usage" }));
+    await waitFor(() => {
+      expect(screen.getByText("5.1k")).toBeInTheDocument();
+      expect(screen.getByText("3.4k tok")).toBeInTheDocument();
+      expect(screen.getByText("1.7k tok")).toBeInTheDocument();
+    });
+
+    // Composer textarea has spellCheck disabled & Rules/Skills picker passes selection to createTask.
+    const textarea = screen.getByLabelText("Task request");
+    expect(textarea).toHaveAttribute("spellcheck", "false");
+
+    fireEvent.click(screen.getByRole("button", { name: "Select rules and skills" }));
+    await waitFor(() => {
+      expect(screen.getByRole("dialog", { name: "Rules and skills selector" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remotion" }));
+    fireEvent.change(textarea, { target: { value: "Buat video Remotion" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(createTask).toHaveBeenCalledWith(
+        "Buat video Remotion",
+        null,
+        "ch-alpha",
+        {
+          active_rules: ["builtin:natural-team", "no-ai-slop"],
+          active_skills: ["remotion-best-practices"],
+        },
+      );
+    });
   });
 });

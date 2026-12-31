@@ -14,18 +14,20 @@ import {
 import type {
   ArtifactContentResponse,
   ArtifactSummary,
+  ChannelUsageResponse,
   GitStatusResponse,
   ProjectFileContentResponse,
   ProjectFileEntry,
   TaskResponse,
   WorkspaceResponse,
 } from "../api/types";
+import { formatModelDisplayName } from "../utils/format";
 import { AgentAvatar } from "./AgentAvatar";
 import { DiffViewer } from "./DiffViewer";
 import { ModelPicker } from "./ModelPicker";
 import { StatusBadge } from "./StatusBadge";
 
-export type InspectorTab = "tasks" | "files" | "git" | "artifacts" | "agents";
+export type InspectorTab = "tasks" | "files" | "git" | "artifacts" | "agents" | "usage";
 
 export interface ChannelArtifactItem extends ArtifactSummary {
   taskId: string;
@@ -48,6 +50,7 @@ export interface InspectorPanelProps {
   selectedProjectFile: ProjectFileContentResponse | null;
   loadingProjectFile: boolean;
   gitStatus: GitStatusResponse | null;
+  channelUsage?: ChannelUsageResponse | null;
   activeTab: InspectorTab;
   onTabChange: (tab: InspectorTab) => void;
   onBrowseFiles: (path: string) => Promise<void>;
@@ -128,6 +131,16 @@ function parentPath(relPath: string): string {
   return parts.length > 0 ? parts.join("/") : ".";
 }
 
+function formatCompactNumber(val: number): string {
+  if (val >= 1_000_000) {
+    return `${(val / 1_000_000).toFixed(2)}M`;
+  }
+  if (val >= 1_000) {
+    return `${(val / 1_000).toFixed(1)}k`;
+  }
+  return String(val);
+}
+
 function canResume(status: string): boolean {
   return status === "paused" || status === "waiting_approval";
 }
@@ -153,6 +166,7 @@ export function InspectorPanel({
   selectedProjectFile,
   loadingProjectFile,
   gitStatus,
+  channelUsage = null,
   activeTab,
   onTabChange,
   onBrowseFiles,
@@ -215,7 +229,7 @@ export function InspectorPanel({
   return (
     <aside className="inspector" aria-label="Workspace inspector">
       <div
-        className={`inspector-tabs ${isGitRepo ? "inspector-tabs--five" : "inspector-tabs--four"}`}
+        className={`inspector-tabs ${isGitRepo ? "inspector-tabs--six" : "inspector-tabs--five"}`}
         role="tablist"
       >
         <button
@@ -264,6 +278,15 @@ export function InspectorPanel({
           onClick={() => onTabChange("agents")}
         >
           Agents
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "usage"}
+          className={`inspector-tab ${activeTab === "usage" ? "inspector-tab--active" : ""}`}
+          onClick={() => onTabChange("usage")}
+        >
+          Usage
         </button>
       </div>
 
@@ -611,6 +634,118 @@ export function InspectorPanel({
               </>
             )}
           </>
+        )}
+
+        {activeTab === "usage" && (
+          <div className="usage-panel">
+            {!channelUsage || channelUsage.total_turns === 0 ? (
+              <p className="muted-note">
+                No token usage recorded for this channel yet. Start a run to track per-model
+                consumption live.
+              </p>
+            ) : (
+              <>
+                <div className="usage-summary-grid">
+                  <div className="usage-stat-card">
+                    <span className="usage-stat-label">Total Tokens</span>
+                    <strong className="usage-stat-value">
+                      {formatCompactNumber(channelUsage.total_tokens)}
+                      {channelUsage.has_estimated ? "~" : ""}
+                    </strong>
+                  </div>
+                  <div className="usage-stat-card">
+                    <span className="usage-stat-label">Turns</span>
+                    <strong className="usage-stat-value">{channelUsage.total_turns}</strong>
+                  </div>
+                  <div className="usage-stat-card">
+                    <span className="usage-stat-label">Input</span>
+                    <strong className="usage-stat-value">
+                      {formatCompactNumber(channelUsage.prompt_tokens)}
+                    </strong>
+                  </div>
+                  <div className="usage-stat-card">
+                    <span className="usage-stat-label">Output</span>
+                    <strong className="usage-stat-value">
+                      {formatCompactNumber(channelUsage.completion_tokens)}
+                    </strong>
+                  </div>
+                </div>
+
+                {channelUsage.packet_char_budget > 0 && (
+                  <div className="usage-context-box">
+                    <div className="usage-context-head">
+                      <span>Last Context Packet</span>
+                      <span className="usage-mono">
+                        {formatCompactNumber(channelUsage.last_context_chars)} /{" "}
+                        {formatCompactNumber(channelUsage.packet_char_budget)} chars
+                      </span>
+                    </div>
+                    <div className="usage-bar-track">
+                      <div
+                        className="usage-bar-fill"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (channelUsage.last_context_chars / channelUsage.packet_char_budget) *
+                                100,
+                            ),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div className="usage-model-list">
+                  <div className="library-section-label">By Model</div>
+                  {channelUsage.models.map((entry) => {
+                    const pct =
+                      channelUsage.total_tokens > 0
+                        ? Math.max(
+                            4,
+                            Math.round((entry.total_tokens / channelUsage.total_tokens) * 100),
+                          )
+                        : 0;
+                    return (
+                      <div key={entry.model} className="usage-model-card">
+                        <div className="usage-model-top">
+                          <div className="usage-model-id">
+                            <AgentAvatar
+                              agentId={entry.model}
+                              model={entry.model}
+                              size="xs"
+                            />
+                            <div className="usage-model-names">
+                              <span className="usage-model-label">
+                                {formatModelDisplayName(entry.model)}
+                              </span>
+                              <span className="usage-mono">{entry.model}</span>
+                            </div>
+                          </div>
+                          <span className="usage-model-total">
+                            {formatCompactNumber(entry.total_tokens)}
+                            {entry.estimated ? "~" : ""} tok
+                          </span>
+                        </div>
+                        <div className="usage-model-meta">
+                          <span>{entry.turns} {entry.turns === 1 ? "turn" : "turns"}</span>
+                          <span>
+                            in {formatCompactNumber(entry.prompt_tokens)} · out{" "}
+                            {formatCompactNumber(entry.completion_tokens)}
+                          </span>
+                          {entry.estimated && <span className="usage-est-tag">est</span>}
+                        </div>
+                        <div className="usage-bar-track">
+                          <div className="usage-bar-fill" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         )}
       </div>
     </aside>

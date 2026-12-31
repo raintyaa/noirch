@@ -6,6 +6,7 @@ import type {
   ArtifactSummary,
   CancelTaskResponse,
   ChannelSummary,
+  ChannelUsageResponse,
   CreateAgentRequest,
   CreateTaskResponse,
   DeleteChannelResponse,
@@ -24,9 +25,11 @@ import type {
   RespondApprovalResponse,
   ResumeTaskResponse,
   RolePresetResponse,
+  SyncLibraryResponse,
   TaskResponse,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
+  WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "./types";
 
@@ -123,6 +126,21 @@ export class NoirchClient {
     return this.request<RolePresetResponse[]>("GET", "/api/workspace/role-presets");
   }
 
+  getWorkspaceLibrary(): Promise<WorkspaceLibraryResponse> {
+    return this.request<WorkspaceLibraryResponse>("GET", "/api/workspace/library");
+  }
+
+  syncWorkspaceLibrary(): Promise<SyncLibraryResponse> {
+    return this.request<SyncLibraryResponse>("POST", "/api/workspace/library/sync");
+  }
+
+  getChannelUsage(channelId: string): Promise<ChannelUsageResponse> {
+    return this.request<ChannelUsageResponse>(
+      "GET",
+      `/api/channels/${encodeURIComponent(channelId)}/usage`,
+    );
+  }
+
   getAgentDetail(agentId: string): Promise<AgentDetailResponse> {
     return this.request<AgentDetailResponse>(
       "GET",
@@ -205,6 +223,7 @@ export class NoirchClient {
     request: string,
     modelOverride?: string | null,
     channelId?: string | null,
+    librarySelection?: { active_rules?: string[]; active_skills?: string[] } | null,
   ): Promise<CreateTaskResponse> {
     const cleanedOverride = modelOverride?.trim();
     const cleanedChannel = channelId?.trim();
@@ -212,12 +231,20 @@ export class NoirchClient {
       request: string;
       model_override?: string;
       channel_id?: string;
+      active_rules?: string[];
+      active_skills?: string[];
     } = { request };
     if (cleanedOverride) {
       payload.model_override = cleanedOverride;
     }
     if (cleanedChannel) {
       payload.channel_id = cleanedChannel;
+    }
+    if (librarySelection?.active_rules !== undefined) {
+      payload.active_rules = librarySelection.active_rules;
+    }
+    if (librarySelection?.active_skills !== undefined) {
+      payload.active_skills = librarySelection.active_skills;
     }
     return this.request<CreateTaskResponse>("POST", "/api/tasks", payload);
   }

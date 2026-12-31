@@ -35,6 +35,7 @@ class AgentAction(StrEnum):
     TRANSFER = "transfer"
     FINAL = "final"
     TOOL = "tool"
+    ASK_HUMAN = "ask_human"
 
 
 class ApprovalActionKind(StrEnum):
@@ -44,6 +45,7 @@ class ApprovalActionKind(StrEnum):
     HANDOFF = "handoff"
     LIMIT_REACHED = "limit_reached"
     TOOL_EXEC = "tool_exec"
+    ASK_HUMAN = "ask_human"
 
 
 class ToolCategory(StrEnum):
@@ -191,6 +193,24 @@ class ArtifactProposal:
 
     name: str
     content: str
+
+
+@dataclass(frozen=True)
+class RuleDoc:
+    """Intact rule or skill document injected verbatim into the system prompt."""
+
+    id: str
+    name: str
+    content: str
+
+
+@dataclass(frozen=True)
+class SkillSummary:
+    """Lightweight metadata entry advertised for on-demand `read_skill` access."""
+
+    id: str
+    name: str
+    description: str
 
 
 @dataclass(frozen=True)

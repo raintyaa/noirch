@@ -274,4 +274,50 @@ describe("NoirchClient", () => {
     const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:8765/api/workspace/role-presets");
   });
+
+  it("fetches workspace library, syncs library, and reads channel usage", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            library_root: "C:\\noirch\\library",
+            active_rules: ["builtin:natural-team"],
+            active_skills: [],
+            rules: [],
+            skills: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ rules_synced: 4, skills_synced: 30, library_root: "C:\\noirch\\library" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            channel_id: "ch-1",
+            total_turns: 2,
+            prompt_tokens: 1000,
+            completion_tokens: 200,
+            total_tokens: 1200,
+            has_estimated: false,
+            last_context_chars: 4000,
+            packet_char_budget: 60000,
+            models: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+
+    const client = new NoirchClient("http://127.0.0.1:8765", "tok");
+    expect((await client.getWorkspaceLibrary()).active_rules).toEqual(["builtin:natural-team"]);
+    expect((await client.syncWorkspaceLibrary()).skills_synced).toBe(30);
+    expect((await client.getChannelUsage("ch-1")).total_tokens).toBe(1200);
+    expect((fetchMock.mock.calls[1] as [string, RequestInit])[1].method).toBe("POST");
+    expect((fetchMock.mock.calls[2] as [string, RequestInit])[0]).toContain("/api/channels/ch-1/usage");
+  });
 });

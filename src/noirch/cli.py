@@ -118,6 +118,15 @@ def build_terminal_approval_handler(
             try:
                 if approval.action_kind is ApprovalActionKind.LIMIT_REACHED:
                     choice = input_fn("Choose [e]xtend (+4 turns) / [f]inalize draft / [c]ancel: ")
+                elif approval.action_kind is ApprovalActionKind.ASK_HUMAN:
+                    answer = input_fn("Your answer (or 'cancel'): ")
+                    cleaned_ans = answer.strip()
+                    if cleaned_ans.lower() == "cancel":
+                        return ApprovalDecision(choice="cancel")
+                    return ApprovalDecision(
+                        choice="approve",
+                        feedback=cleaned_ans if cleaned_ans else None,
+                    )
                 else:
                     choice = input_fn("Choose [a]pprove / [r]eject with feedback / [c]ancel: ")
             except (EOFError, KeyboardInterrupt):

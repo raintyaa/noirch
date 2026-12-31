@@ -17,6 +17,8 @@ from noirch.domain.models import (
     WorkspaceLimits,
 )
 
+DEFAULT_ACTIVE_RULES: tuple[str, ...] = ("builtin:natural-team", "builtin:token-saver")
+
 MAX_PROMPT_CHARS = 20_000
 ALLOWED_APPROVAL_TRIGGERS = frozenset({"finalize", "handoff"})
 FORBIDDEN_TOP_LEVEL_KEYS = frozenset(
@@ -42,6 +44,8 @@ class WorkspaceConfig:
     limits: WorkspaceLimits
     agents: tuple[AgentSpec, ...]
     tools: ToolPermissions = field(default_factory=ToolPermissions)
+    active_rules: tuple[str, ...] = DEFAULT_ACTIVE_RULES
+    active_skills: tuple[str, ...] = ()
 
     def agent_map(self) -> dict[str, AgentSpec]:
         return {agent.id: agent for agent in self.agents}
@@ -124,6 +128,8 @@ class _WorkspaceYaml(BaseModel):
     approval_on: list[str] = Field(default_factory=lambda: ["finalize"])
     limits: _LimitsYaml = Field(default_factory=_LimitsYaml)
     tools: _ToolsYaml = Field(default_factory=_ToolsYaml)
+    active_rules: list[str] = Field(default_factory=lambda: list(DEFAULT_ACTIVE_RULES))
+    active_skills: list[str] = Field(default_factory=list)
     agents: list[_AgentYaml]
 
     @field_validator("name", "lead_agent")
@@ -319,4 +325,6 @@ def load_workspace(workspace_dir: Path | str) -> WorkspaceConfig:
         limits=limits,
         agents=tuple(agents),
         tools=tools,
+        active_rules=tuple(dict.fromkeys(r.strip() for r in parsed.active_rules if r.strip())),
+        active_skills=tuple(dict.fromkeys(s.strip() for s in parsed.active_skills if s.strip())),
     )

@@ -292,6 +292,8 @@ def update_workspace_settings(
     tools_shell_exec: str | None = None,
     max_tool_steps_per_turn: int | None = None,
     command_timeout_seconds: int | None = None,
+    active_rules: list[str] | None = None,
+    active_skills: list[str] | None = None,
 ) -> WorkspaceConfig:
     """Update workspace metadata, lead agent, approval triggers, limits, and tool policy."""
     root, config_path, raw_data = _load_raw_workspace_yaml(workspace_dir)
@@ -362,5 +364,12 @@ def update_workspace_settings(
 
     if tools_dict:
         raw_data["tools"] = tools_dict
+
+    if active_rules is not None:
+        raw_data["active_rules"] = list(dict.fromkeys(r.strip() for r in active_rules if r.strip()))
+    if active_skills is not None:
+        raw_data["active_skills"] = list(
+            dict.fromkeys(s.strip() for s in active_skills if s.strip())
+        )
 
     return _write_and_validate(config_path, raw_data, root)

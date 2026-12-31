@@ -52,6 +52,8 @@ export interface WorkspaceResponse {
   git_branch?: string | null;
   is_scratch?: boolean;
   outputs_dir?: string;
+  active_rules?: string[];
+  active_skills?: string[];
 }
 
 export interface ModelCheckResponse {
@@ -64,6 +66,8 @@ export interface CreateTaskRequest {
   request: string;
   model_override?: string | null;
   channel_id?: string | null;
+  active_rules?: string[] | null;
+  active_skills?: string[] | null;
 }
 
 export interface DeleteChannelResponse {
@@ -254,6 +258,8 @@ export interface UpdateWorkspaceSettingsRequest {
   tools_shell_exec?: ToolPermissionMode | null;
   max_tool_steps_per_turn?: number | null;
   command_timeout_seconds?: number | null;
+  active_rules?: string[] | null;
+  active_skills?: string[] | null;
 }
 
 export interface ProjectFileEntry {
@@ -278,4 +284,50 @@ export interface GitStatusResponse {
   ok: boolean;
   status: string;
   diff: string | null;
+}
+
+export interface LibraryItem {
+  id: string;
+  name: string;
+  kind: "rule" | "skill";
+  category: string;
+  description: string;
+  char_count: number;
+  est_tokens: number;
+  source: "builtin" | "library" | "workspace";
+}
+
+export interface WorkspaceLibraryResponse {
+  library_root: string;
+  active_rules: string[];
+  active_skills: string[];
+  rules: LibraryItem[];
+  skills: LibraryItem[];
+}
+
+export interface SyncLibraryResponse {
+  rules_synced: number;
+  skills_synced: number;
+  library_root: string;
+}
+
+export interface ModelUsageSummary {
+  model: string;
+  turns: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  estimated: boolean;
+}
+
+export interface ChannelUsageResponse {
+  channel_id: string;
+  total_turns: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  has_estimated: boolean;
+  last_context_chars: number;
+  packet_char_budget: number;
+  models: ModelUsageSummary[];
 }

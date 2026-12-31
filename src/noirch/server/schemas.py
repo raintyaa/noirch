@@ -46,6 +46,8 @@ class WorkspaceResponse(BaseModel):
     git_branch: str | None = None
     is_scratch: bool = False
     outputs_dir: str = ""
+    active_rules: list[str] = Field(default_factory=list)
+    active_skills: list[str] = Field(default_factory=list)
 
 
 class ModelCheckResponse(BaseModel):
@@ -106,12 +108,16 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
     tools_shell_exec: Literal["auto", "ask", "deny"] | None = None
     max_tool_steps_per_turn: int | None = Field(default=None, ge=1, le=50)
     command_timeout_seconds: int | None = Field(default=None, ge=5, le=600)
+    active_rules: list[str] | None = None
+    active_skills: list[str] | None = None
 
 
 class CreateTaskRequest(BaseModel):
     request: str = Field(min_length=1)
     model_override: str | None = None
     channel_id: str | None = None
+    active_rules: list[str] | None = None
+    active_skills: list[str] | None = None
 
 
 class CreateTaskResponse(BaseModel):
@@ -272,3 +278,49 @@ class EventEnvelopeResponse(BaseModel):
     task_id: str | None = None
     timestamp: str
     payload: dict[str, object]
+
+
+class LibraryItemResponse(BaseModel):
+    id: str
+    name: str
+    kind: Literal["rule", "skill"]
+    category: str
+    description: str
+    char_count: int
+    est_tokens: int
+    source: Literal["builtin", "library", "workspace"]
+
+
+class WorkspaceLibraryResponse(BaseModel):
+    library_root: str
+    active_rules: list[str]
+    active_skills: list[str]
+    rules: list[LibraryItemResponse]
+    skills: list[LibraryItemResponse]
+
+
+class SyncLibraryResponse(BaseModel):
+    rules_synced: int
+    skills_synced: int
+    library_root: str
+
+
+class ModelUsageSummary(BaseModel):
+    model: str
+    turns: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    estimated: bool
+
+
+class ChannelUsageResponse(BaseModel):
+    channel_id: str
+    total_turns: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    has_estimated: bool
+    last_context_chars: int
+    packet_char_budget: int
+    models: list[ModelUsageSummary]

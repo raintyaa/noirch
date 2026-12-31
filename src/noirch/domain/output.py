@@ -20,6 +20,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "grep_search",
         "git_status",
         "git_diff",
+        "read_skill",
         "write_file",
         "edit_file",
         "delete_file",
@@ -130,6 +131,11 @@ class AgentOutput(BaseModel):
                 raise ValueError(f"'target' is required when action is '{self.action.value}'.")
             if self.artifacts:
                 raise ValueError(f"'artifacts' must be empty when action is '{self.action.value}'.")
+        elif self.action is AgentAction.ASK_HUMAN:
+            if self.target is not None:
+                raise ValueError("'target' must be null/omitted when action is 'ask_human'.")
+            if self.artifacts:
+                raise ValueError("'artifacts' must be empty when action is 'ask_human'.")
         elif self.action is AgentAction.FINAL and self.target is not None:
             raise ValueError("'target' must be null/omitted when action is 'final'.")
         return self

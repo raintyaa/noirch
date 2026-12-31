@@ -227,11 +227,13 @@ def init_workspace(
         "lead_agent": lead_agent,
         "approval_on": ["finalize"],
         "limits": {
-            "max_turns_per_task": 8,
-            "max_hops_per_request": 4,
+            "max_turns_per_task": 12,
+            "max_hops_per_request": 8,
             "packet_char_budget": 60_000,
             "turn_timeout_seconds": 120,
         },
+        "active_rules": ["builtin:natural-team", "builtin:token-saver"],
+        "active_skills": [],
         "tools": {
             "enabled": True,
             "read_only": "auto",

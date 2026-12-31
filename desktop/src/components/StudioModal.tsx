@@ -7,6 +7,7 @@ import type {
   ToolPermissionMode,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
+  WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "../api/types";
 import { ModelPicker } from "./ModelPicker";
@@ -29,9 +30,11 @@ export interface StudioModalProps {
   models: string[];
   modelsError: string | null;
   rolePresets?: RolePresetResponse[];
+  library?: WorkspaceLibraryResponse | null;
   initialAgentId: string | null;
   onClose: () => void;
   onRefreshModels: () => Promise<void>;
+  onSyncLibrary?: () => Promise<void>;
   onGetAgentDetail: (agentId: string) => Promise<AgentDetailResponse>;
   onCreateAgent: (payload: CreateAgentRequest) => Promise<void>;
   onUpdateAgent: (agentId: string, payload: UpdateAgentRequest) => Promise<void>;
@@ -39,7 +42,7 @@ export interface StudioModalProps {
   onUpdateSettings: (payload: UpdateWorkspaceSettingsRequest) => Promise<void>;
 }
 
-type StudioTab = "agents" | "policy";
+type StudioTab = "agents" | "policy" | "library";
 
 export function StudioModal({
   open,
@@ -47,9 +50,11 @@ export function StudioModal({
   models,
   modelsError,
   rolePresets = [],
+  library = null,
   initialAgentId,
   onClose,
   onRefreshModels,
+  onSyncLibrary,
   onGetAgentDetail,
   onCreateAgent,
   onUpdateAgent,
@@ -82,6 +87,10 @@ export function StudioModal({
   const [toolsShellExec, setToolsShellExec] = useState<ToolPermissionMode>("ask");
   const [maxToolSteps, setMaxToolSteps] = useState(12);
   const [commandTimeout, setCommandTimeout] = useState(60);
+  const [activeRules, setActiveRules] = useState<string[]>([]);
+  const [activeSkills, setActiveSkills] = useState<string[]>([]);
+  const [libraryFilter, setLibraryFilter] = useState("");
+  const [syncingLibrary, setSyncingLibrary] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -132,6 +141,8 @@ export function StudioModal({
     setToolsShellExec(workspace.tools?.shell_exec ?? "ask");
     setMaxToolSteps(workspace.tools?.max_tool_steps_per_turn ?? 12);
     setCommandTimeout(workspace.tools?.command_timeout_seconds ?? 60);
+    setActiveRules(workspace.active_rules ?? []);
+    setActiveSkills(workspace.active_skills ?? []);
 
     if (initialAgentId === "__new__") {
       setIsNew(true);
@@ -309,11 +320,43 @@ export function StudioModal({
         tools_shell_exec: toolsShellExec,
         max_tool_steps_per_turn: maxToolSteps,
         command_timeout_seconds: commandTimeout,
+        active_rules: activeRules,
+        active_skills: activeSkills,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save workspace settings.");
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleSaveLibrary = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await onUpdateSettings({
+        active_rules: activeRules,
+        active_skills: activeSkills,
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save rules & skills.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSync = async () => {
+    if (!onSyncLibrary) {
+      return;
+    }
+    setSyncingLibrary(true);
+    setError(null);
+    try {
+      await onSyncLibrary();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to sync Antigravity library.");
+    } finally {
+      setSyncingLibrary(false);
     }
   };
 
@@ -388,6 +431,15 @@ export function StudioModal({
             onClick={() => setTab("policy")}
           >
             Policy &amp; Limits
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "library"}
+            className={`inspector-tab ${tab === "library" ? "inspector-tab--active" : ""}`}
+            onClick={() => setTab("library")}
+          >
+            Rules &amp; Skills
           </button>
         </div>
 
@@ -805,6 +857,134 @@ export function StudioModal({
               >
                 <Save size={14} aria-hidden="true" />
                 <span>{busy ? "Saving..." : "Save Settings"}</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === "library" && (
+          <div className="modal-section">
+            <div className="studio-library-header">
+              <div>
+                <div className="modal-section-label" style={{ marginBottom: 2 }}>
+                  Intact Rules &amp; Skills Library
+                </div>
+                <span className="recent-item-path">
+                  {library?.library_root ?? "%LOCALAPPDATA%\\noirch\\library"}
+                </span>
+              </div>
+              {onSyncLibrary && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy || syncingLibrary}
+                  onClick={() => void handleSync()}
+                >
+                  <RefreshCw size={12} aria-hidden="true" />
+                  <span>{syncingLibrary ? "Syncing..." : "Sync from Antigravity"}</span>
+                </button>
+              )}
+            </div>
+
+            <p className="muted-note" style={{ margin: 0 }}>
+              Checked rules and skills are injected 100% intact into every agent turn. Unchecked
+              skills remain available on-demand via the read-only <code>read_skill</code> tool.
+            </p>
+
+            <input
+              type="search"
+              className="text-input"
+              value={libraryFilter}
+              onChange={(e) => setLibraryFilter(e.target.value)}
+              placeholder="Filter rules and skills..."
+              aria-label="Filter studio rules and skills"
+            />
+
+            {!library ? (
+              <p className="muted-note">Library metadata unavailable.</p>
+            ) : (
+              <div className="studio-library-scroll">
+                <div className="library-section-label">
+                  Rules ({library.rules.length})
+                </div>
+                {library.rules
+                  .filter((r) => {
+                    const q = libraryFilter.trim().toLowerCase();
+                    return (
+                      !q ||
+                      r.name.toLowerCase().includes(q) ||
+                      r.id.toLowerCase().includes(q) ||
+                      r.category.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((item) => (
+                    <label key={item.id} className="library-check-item">
+                      <input
+                        type="checkbox"
+                        checked={activeRules.includes(item.id)}
+                        onChange={() =>
+                          setActiveRules((prev) =>
+                            prev.includes(item.id)
+                              ? prev.filter((id) => id !== item.id)
+                              : [...prev, item.id],
+                          )
+                        }
+                      />
+                      <span className="library-check-meta">
+                        <span className="library-check-name">{item.name}</span>
+                        <span className="library-check-sub">
+                          {item.category} · ~{item.est_tokens} tok · {item.description}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+
+                <div className="library-section-label" style={{ marginTop: 10 }}>
+                  Skills ({library.skills.length})
+                </div>
+                {library.skills
+                  .filter((s) => {
+                    const q = libraryFilter.trim().toLowerCase();
+                    return (
+                      !q ||
+                      s.name.toLowerCase().includes(q) ||
+                      s.id.toLowerCase().includes(q) ||
+                      s.category.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((item) => (
+                    <label key={item.id} className="library-check-item">
+                      <input
+                        type="checkbox"
+                        checked={activeSkills.includes(item.id)}
+                        onChange={() =>
+                          setActiveSkills((prev) =>
+                            prev.includes(item.id)
+                              ? prev.filter((id) => id !== item.id)
+                              : [...prev, item.id],
+                          )
+                        }
+                      />
+                      <span className="library-check-meta">
+                        <span className="library-check-name">{item.id}</span>
+                        <span className="library-check-sub">
+                          {item.category} · ~{item.est_tokens} tok · {item.description}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+              </div>
+            )}
+
+            <div className="studio-actions">
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() => void handleSaveLibrary()}
+              >
+                <Save size={14} aria-hidden="true" />
+                <span>{busy ? "Saving..." : "Save Rules & Skills"}</span>
               </button>
             </div>
           </div>

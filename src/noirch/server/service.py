@@ -32,19 +32,24 @@ from noirch.server.schemas import (
     ArtifactContentResponse,
     ArtifactSummary,
     ChannelSummary,
+    ChannelUsageResponse,
     EventEnvelopeResponse,
     GitStatusResponse,
     InspectWorkspaceResponse,
+    LibraryItemResponse,
     MessageResponse,
     ModelCatalogResponse,
     ModelCheckResponse,
+    ModelUsageSummary,
     ProjectFileContentResponse,
     ProjectFileEntryResponse,
     ProjectFilesResponse,
     RecentWorkspaceResponse,
     RolePresetResponse,
+    SyncLibraryResponse,
     TaskResponse,
     ToolPermissionsSchema,
+    WorkspaceLibraryResponse,
     WorkspaceResponse,
 )
 from noirch.store.db import initialize_database, open_database
@@ -74,6 +79,11 @@ from noirch.workspace.editor import (
     update_workspace_settings as editor_update_workspace_settings,
 )
 from noirch.workspace.isolation import task_output_dir, validate_artifact_filename
+from noirch.workspace.library import (
+    library_root_dir,
+    list_library_items,
+    sync_library_from_antigravity,
+)
 from noirch.workspace.loader import WorkspaceConfig, load_workspace
 from noirch.workspace.manager import (
     WorkspaceLayout,
@@ -435,6 +445,8 @@ class OrchestratorService:
             git_branch=git_branch,
             is_scratch=is_scratch_workspace(ws.root_dir),
             outputs_dir=clean_display_path(ws.outputs_root()),
+            active_rules=list(ws.active_rules),
+            active_skills=list(ws.active_skills),
         )
 
     async def check_models(self) -> ModelCheckResponse:
@@ -478,6 +490,123 @@ class OrchestratorService:
             )
             for preset in get_builtin_role_presets()
         ]
+
+    def get_workspace_library(self) -> WorkspaceLibraryResponse:
+        rules, skills = list_library_items(self._workspace.root_dir)
+        return WorkspaceLibraryResponse(
+            library_root=clean_display_path(library_root_dir()),
+            active_rules=list(self._workspace.active_rules),
+            active_skills=list(self._workspace.active_skills),
+            rules=[
+                LibraryItemResponse(
+                    id=item.id,
+                    name=item.name,
+                    kind=item.kind,
+                    category=item.category,
+                    description=item.description,
+                    char_count=item.char_count,
+                    est_tokens=item.est_tokens,
+                    source=item.source,
+                )
+                for item in rules
+            ],
+            skills=[
+                LibraryItemResponse(
+                    id=item.id,
+                    name=item.name,
+                    kind=item.kind,
+                    category=item.category,
+                    description=item.description,
+                    char_count=item.char_count,
+                    est_tokens=item.est_tokens,
+                    source=item.source,
+                )
+                for item in skills
+            ],
+        )
+
+    def sync_library(self) -> SyncLibraryResponse:
+        rules_synced, skills_synced = sync_library_from_antigravity()
+        return SyncLibraryResponse(
+            rules_synced=rules_synced,
+            skills_synced=skills_synced,
+            library_root=clean_display_path(library_root_dir()),
+        )
+
+    def get_channel_usage(self, channel_id: str) -> ChannelUsageResponse:
+        repo = self._require_repo()
+        if repo.get_channel(channel_id) is None:
+            raise KeyError(f"Channel '{channel_id}' not found.")
+
+        per_model: dict[str, list[int | bool]] = {}
+        total_turns = 0
+        prompt_total = 0
+        completion_total = 0
+        grand_total = 0
+        has_estimated = False
+        last_context_chars = 0
+
+        for ev in repo.list_events(channel_id, after_seq=0):
+            if ev.type != "token_usage":
+                continue
+            payload = _parse_json_object(ev.payload_json)
+            model = str(payload.get("model", "unknown"))
+            raw_p = payload.get("prompt_tokens")
+            raw_c = payload.get("completion_tokens")
+            raw_t = payload.get("total_tokens")
+            raw_est = payload.get("estimated")
+            raw_ctx = payload.get("context_chars")
+
+            p_tok = raw_p if isinstance(raw_p, int) and not isinstance(raw_p, bool) else 0
+            c_tok = raw_c if isinstance(raw_c, int) and not isinstance(raw_c, bool) else 0
+            t_tok = (
+                raw_t if isinstance(raw_t, int) and not isinstance(raw_t, bool) else (p_tok + c_tok)
+            )
+            est = bool(raw_est)
+            ctx = raw_ctx if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) else 0
+
+            bucket = per_model.setdefault(model, [0, 0, 0, 0, False])
+            bucket[0] = int(bucket[0]) + 1
+            bucket[1] = int(bucket[1]) + p_tok
+            bucket[2] = int(bucket[2]) + c_tok
+            bucket[3] = int(bucket[3]) + t_tok
+            bucket[4] = bool(bucket[4]) or est
+
+            total_turns += 1
+            prompt_total += p_tok
+            completion_total += c_tok
+            grand_total += t_tok
+            has_estimated = has_estimated or est
+            if ctx > 0:
+                last_context_chars = ctx
+
+        models = [
+            ModelUsageSummary(
+                model=model_id,
+                turns=int(stats[0]),
+                prompt_tokens=int(stats[1]),
+                completion_tokens=int(stats[2]),
+                total_tokens=int(stats[3]),
+                estimated=bool(stats[4]),
+            )
+            for model_id, stats in sorted(
+                per_model.items(),
+                key=lambda item: int(item[1][3]),
+                reverse=True,
+            )
+        ]
+
+        return ChannelUsageResponse(
+            channel_id=channel_id,
+            total_turns=total_turns,
+            prompt_tokens=prompt_total,
+            completion_tokens=completion_total,
+            total_tokens=grand_total,
+            has_estimated=has_estimated,
+            last_context_chars=last_context_chars,
+            packet_char_budget=self._workspace.limits.packet_char_budget,
+            models=models,
+        )
 
     def get_agent_detail(self, agent_id: str) -> AgentDetailResponse:
         detail = editor_get_agent_detail(self._workspace.root_dir, agent_id)
@@ -549,6 +678,8 @@ class OrchestratorService:
         tools_shell_exec: str | None = None,
         max_tool_steps_per_turn: int | None = None,
         command_timeout_seconds: int | None = None,
+        active_rules: list[str] | None = None,
+        active_skills: list[str] | None = None,
     ) -> WorkspaceResponse:
         updated = editor_update_workspace_settings(
             self._workspace.root_dir,
@@ -565,6 +696,8 @@ class OrchestratorService:
             tools_shell_exec=tools_shell_exec,
             max_tool_steps_per_turn=max_tool_steps_per_turn,
             command_timeout_seconds=command_timeout_seconds,
+            active_rules=active_rules,
+            active_skills=active_skills,
         )
         return self._apply_reloaded_workspace(updated)
 
@@ -639,6 +772,8 @@ class OrchestratorService:
         *,
         model_override: str | None = None,
         channel_id: str | None = None,
+        active_rules: list[str] | None = None,
+        active_skills: list[str] | None = None,
     ) -> tuple[Channel, Task]:
         orch = self._build_loop()
         cleaned_channel_id = channel_id.strip() if channel_id and channel_id.strip() else None
@@ -650,12 +785,16 @@ class OrchestratorService:
                 cleaned_channel_id,
                 request_text,
                 model_override=model_override,
+                active_rules=active_rules,
+                active_skills=active_skills,
             )
             self._spawn_runner(channel.id, root_task.id)
             return channel, root_task
         channel, root_task = orch.create_request(
             request_text,
             model_override=model_override,
+            active_rules=active_rules,
+            active_skills=active_skills,
         )
         self._spawn_runner(channel.id, root_task.id)
         return channel, root_task

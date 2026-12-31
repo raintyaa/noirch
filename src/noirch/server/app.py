@@ -21,6 +21,7 @@ from noirch.server.schemas import (
     ArtifactSummary,
     CancelTaskResponse,
     ChannelSummary,
+    ChannelUsageResponse,
     CreateAgentRequest,
     CreateTaskRequest,
     CreateTaskResponse,
@@ -42,9 +43,11 @@ from noirch.server.schemas import (
     RespondApprovalResponse,
     ResumeTaskResponse,
     RolePresetResponse,
+    SyncLibraryResponse,
     TaskResponse,
     UpdateAgentRequest,
     UpdateWorkspaceSettingsRequest,
+    WorkspaceLibraryResponse,
     WorkspaceResponse,
 )
 from noirch.server.security import (
@@ -176,6 +179,14 @@ def create_app(
     async def list_role_presets() -> list[RolePresetResponse]:
         return service.list_role_presets()
 
+    @app.get("/api/workspace/library", response_model=WorkspaceLibraryResponse)
+    async def get_workspace_library() -> WorkspaceLibraryResponse:
+        return service.get_workspace_library()
+
+    @app.post("/api/workspace/library/sync", response_model=SyncLibraryResponse)
+    async def sync_workspace_library() -> SyncLibraryResponse:
+        return service.sync_library()
+
     @app.get("/api/workspace/agents/{agent_id}", response_model=AgentDetailResponse)
     async def get_agent_detail(agent_id: str) -> AgentDetailResponse:
         try:
@@ -243,6 +254,8 @@ def create_app(
                 tools_shell_exec=body.tools_shell_exec,
                 max_tool_steps_per_turn=body.max_tool_steps_per_turn,
                 command_timeout_seconds=body.command_timeout_seconds,
+                active_rules=body.active_rules,
+                active_skills=body.active_skills,
             )
         except WorkspaceLoadError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -271,6 +284,13 @@ def create_app(
     async def get_channel_events(channel_id: str) -> list[EventEnvelopeResponse]:
         try:
             return service.list_channel_events(channel_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/channels/{channel_id}/usage", response_model=ChannelUsageResponse)
+    async def get_channel_usage(channel_id: str) -> ChannelUsageResponse:
+        try:
+            return service.get_channel_usage(channel_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -312,6 +332,8 @@ def create_app(
                 cleaned,
                 model_override=body.model_override,
                 channel_id=body.channel_id,
+                active_rules=body.active_rules,
+                active_skills=body.active_skills,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -35,6 +35,7 @@ from noirch.runtime.recovery import reconcile_on_startup
 from noirch.store.repository import StateRepository
 from noirch.tools import ToolExecResult, ToolExecutionError, ToolExecutor, ToolSecurityError
 from noirch.workspace.isolation import IsolationError, write_approved_artifacts
+from noirch.workspace.library import resolve_active_library_docs
 from noirch.workspace.loader import WorkspaceConfig
 
 type ApprovalChoice = Literal["approve", "reject", "extend", "finalize_draft", "cancel"]
@@ -162,6 +163,8 @@ def _effective_action(decision_kind: str) -> AgentAction:
         return AgentAction.ASSIGN
     if decision_kind == "transfer_owner":
         return AgentAction.TRANSFER
+    if decision_kind == "ask_human":
+        return AgentAction.ASK_HUMAN
     return AgentAction.REPLY
 
 
@@ -204,12 +207,74 @@ class OrchestrationLoop:
         if self._on_state_change is not None:
             self._on_state_change()
 
+    def _resolve_channel_library_selection(
+        self,
+        channel_id: str,
+    ) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        events = self._repo.list_events(channel_id)
+        for ev in reversed(events):
+            if ev.type != "channel_library_config":
+                continue
+            try:
+                parsed: object = json.loads(ev.payload_json)
+            except ValueError:
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            body = cast(dict[str, object], parsed)
+            raw_rules = body.get("active_rules")
+            raw_skills = body.get("active_skills")
+            rules = (
+                tuple(str(r) for r in cast(list[object], raw_rules) if isinstance(r, str))
+                if isinstance(raw_rules, list)
+                else self._workspace.active_rules
+            )
+            skills = (
+                tuple(str(s) for s in cast(list[object], raw_skills) if isinstance(s, str))
+                if isinstance(raw_skills, list)
+                else self._workspace.active_skills
+            )
+            return rules, skills
+        return self._workspace.active_rules, self._workspace.active_skills
+
+    def _record_library_selection(
+        self,
+        channel_id: str,
+        task_id: str,
+        active_rules: Sequence[str] | None,
+        active_skills: Sequence[str] | None,
+        *,
+        now: str,
+    ) -> None:
+        if active_rules is None and active_skills is None:
+            return
+        cur_rules, cur_skills = self._resolve_channel_library_selection(channel_id)
+        next_rules = (
+            list(dict.fromkeys(r.strip() for r in active_rules if r.strip()))
+            if active_rules is not None
+            else list(cur_rules)
+        )
+        next_skills = (
+            list(dict.fromkeys(s.strip() for s in active_skills if s.strip()))
+            if active_skills is not None
+            else list(cur_skills)
+        )
+        self._repo.append_event(
+            channel_id=channel_id,
+            task_id=task_id,
+            event_type="channel_library_config",
+            payload={"active_rules": next_rules, "active_skills": next_skills},
+            now=now,
+        )
+
     def create_request(
         self,
         request_text: str,
         *,
         command_id: str | None = None,
         model_override: str | None = None,
+        active_rules: Sequence[str] | None = None,
+        active_skills: Sequence[str] | None = None,
     ) -> tuple[Channel, Task]:
         """Reconcile interrupted state and create a channel + root task."""
         now = self._now_fn()
@@ -241,6 +306,13 @@ class OrchestrationLoop:
             model_override=normalized_override,
             now=now,
         )
+        self._record_library_selection(
+            channel.id,
+            root_task.id,
+            active_rules,
+            active_skills,
+            now=now,
+        )
         self._emit(
             f"Started channel {channel.id} / task {root_task.id} "
             f"routed to '{root_task.owner_agent_id}' ({route.reason})."
@@ -255,6 +327,8 @@ class OrchestrationLoop:
         *,
         command_id: str | None = None,
         model_override: str | None = None,
+        active_rules: Sequence[str] | None = None,
+        active_skills: Sequence[str] | None = None,
     ) -> tuple[Channel, Task]:
         """Append a follow-up root task and human message inside an existing channel."""
         now = self._now_fn()
@@ -281,6 +355,13 @@ class OrchestrationLoop:
             command_id=effective_command_id,
             isolation_path=f"outputs/{task_id}",
             model_override=normalized_override,
+            now=now,
+        )
+        self._record_library_selection(
+            channel.id,
+            task.id,
+            active_rules,
+            active_skills,
             now=now,
         )
         self._emit(
@@ -458,6 +539,12 @@ class OrchestrationLoop:
         teammates = list(self._workspace.agents)
         messages = self._repo.list_messages(channel.id)
         valid_ids = self._workspace.agent_ids()
+        sel_rules, sel_skills = self._resolve_channel_library_selection(channel.id)
+        active_rule_docs, active_skill_docs, available_skills = resolve_active_library_docs(
+            self._workspace.root_dir,
+            sel_rules,
+            sel_skills,
+        )
 
         repair_feedback: str | None = None
         for attempt in range(2):
@@ -470,6 +557,9 @@ class OrchestrationLoop:
                 limits=self._effective_limits(task),
                 repair_feedback=repair_feedback,
                 tools_enabled=self._workspace.tools.enabled,
+                active_rules=active_rule_docs,
+                active_skills=active_skill_docs,
+                available_skills=available_skills,
             )
             self._repo.append_event(
                 channel_id=channel.id,
@@ -502,6 +592,39 @@ class OrchestrationLoop:
                 else:
                     self._pause_for_error(task, err)
                 return None
+
+            if result.usage is not None and (
+                result.usage.prompt_tokens > 0
+                or result.usage.completion_tokens > 0
+                or result.usage.total_tokens > 0
+            ):
+                p_tok = result.usage.prompt_tokens
+                c_tok = result.usage.completion_tokens
+                t_tok = result.usage.total_tokens or (p_tok + c_tok)
+                estimated = False
+            else:
+                p_tok = max(1, (packet.char_count + 3) // 4)
+                c_tok = max(1, (len(result.raw_text) + 3) // 4)
+                t_tok = p_tok + c_tok
+                estimated = True
+
+            self._repo.append_event(
+                channel_id=channel.id,
+                task_id=task.id,
+                event_type="token_usage",
+                payload={
+                    "agent_id": agent.id,
+                    "model": packet.model,
+                    "prompt_tokens": p_tok,
+                    "completion_tokens": c_tok,
+                    "total_tokens": t_tok,
+                    "estimated": estimated,
+                    "context_chars": packet.char_count,
+                    "omitted_messages": packet.omitted_messages,
+                },
+                now=self._now_fn(),
+            )
+            self._notify()
 
             try:
                 return parse_agent_output(
@@ -806,6 +929,28 @@ class OrchestrationLoop:
             limit_check=LimitCheckResult(exceeded=False, reason=None),
         )
 
+        if decision.kind == "ask_human":
+            self._repo.update_task_state(
+                task.id,
+                status=TaskStatus.RUNNING,
+                turn_count=next_turn,
+                clear_last_error=True,
+                now=now,
+            )
+            self._repo.create_approval(
+                approval_id=f"apr-{self._id_fn()}",
+                task_id=task.id,
+                agent_id=task.owner_agent_id,
+                action_kind=ApprovalActionKind.ASK_HUMAN,
+                summary=output.reply,
+                payload={"question": output.reply, "agent_id": task.owner_agent_id},
+                now=now,
+            )
+            self._emit(
+                f"Agent '{task.owner_agent_id}' asked the human a question on task {task.id}."
+            )
+            return
+
         if decision.kind == "propose_final":
             self._repo.update_task_state(
                 task.id,
@@ -1028,6 +1173,28 @@ class OrchestrationLoop:
                     now=now,
                 )
             self._emit(f"Rejected tool '{denied_tool}' on task {task.id}; queued next step.")
+            return
+
+        if approval.action_kind is ApprovalActionKind.ASK_HUMAN:
+            self._repo.resolve_approval(
+                approval.id,
+                status=ApprovalStatus.APPROVED,
+                feedback=decision.feedback,
+                next_task_status=TaskStatus.QUEUED,
+                now=now,
+            )
+            if decision.feedback and decision.feedback.strip():
+                self._repo.append_message(
+                    message_id=f"msg-{self._id_fn()}",
+                    channel_id=task.channel_id,
+                    task_id=task.id,
+                    author_kind=AuthorKind.HUMAN,
+                    author_id="human",
+                    content=decision.feedback.strip(),
+                    command_id=f"human-reply:{approval.id}",
+                    now=now,
+                )
+            self._emit(f"Human answered question on task {task.id}; resuming discussion.")
             return
 
         if approval.action_kind is ApprovalActionKind.FINALIZE:

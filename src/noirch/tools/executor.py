@@ -25,6 +25,7 @@ from noirch.tools.filesystem import (
 )
 from noirch.tools.sandbox import ToolExecutionError, ToolSecurityError
 from noirch.tools.shell import run_git_diff, run_git_status, run_shell_command
+from noirch.workspace.library import LibraryError, read_library_skill_full
 
 
 @dataclass(frozen=True)
@@ -198,6 +199,15 @@ class ToolExecutor:
                 return await run_git_status(self._root)
             if call.tool == "git_diff":
                 return await run_git_diff(self._root, _get_optional_str(args, "path"))
+            if call.tool == "read_skill":
+                skill_name = _get_str(args, "name")
+                content = read_library_skill_full(self._root, skill_name)
+                return ToolExecResult(
+                    ok=True,
+                    tool="read_skill",
+                    summary=f"Loaded skill '{skill_name}' ({len(content):,} chars)",
+                    output=content[:60_000],
+                )
             if call.tool == "write_file":
                 return execute_write_file(
                     self._root,
@@ -228,7 +238,7 @@ class ToolExecutor:
                     secrets=self._secrets,
                     cancel_event=cancel_event,
                 )
-        except (ToolSecurityError, ToolExecutionError) as exc:
+        except (ToolSecurityError, ToolExecutionError, LibraryError) as exc:
             return ToolExecResult(
                 ok=False,
                 tool=call.tool,

@@ -13,6 +13,7 @@ import {
 import type {
   AgentSummary,
   ApprovalResponse,
+  ChannelUsageResponse,
   EventEnvelope,
   MessageResponse,
   RespondApprovalRequest,
@@ -37,9 +38,11 @@ export interface TranscriptViewProps {
   messages: MessageResponse[];
   approvals: ApprovalResponse[];
   events?: EventEnvelope[];
+  channelUsage?: ChannelUsageResponse | null;
   hasChannel: boolean;
   submitting?: boolean;
   onSelectAgent?: (agentId: string) => void;
+  onOpenUsage?: () => void;
   onRespondApproval: (approvalId: string, payload: RespondApprovalRequest) => Promise<void>;
 }
 
@@ -75,6 +78,10 @@ function describeToolActivity(tool: string, args: unknown): string {
     case "git_status":
     case "git_diff":
       return "Checking Git status…";
+    case "read_skill": {
+      const skillName = typeof argsObj.name === "string" ? argsObj.name : "";
+      return skillName ? `Loading skill ${skillName}…` : "Loading skill…";
+    }
     default:
       return tool ? `Running ${tool}…` : "Running tool…";
   }
@@ -219,9 +226,11 @@ export function TranscriptView({
   messages,
   approvals,
   events = [],
+  channelUsage = null,
   hasChannel,
   submitting = false,
   onSelectAgent,
+  onOpenUsage,
   onRespondApproval,
 }: TranscriptViewProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -493,6 +502,21 @@ export function TranscriptView({
                     </span>
                     <span>@{activeActivity.agentId}</span>
                   </span>
+                )}
+                {channelUsage && channelUsage.total_tokens > 0 && (
+                  <button
+                    type="button"
+                    className="roster-meta-pill roster-meta-pill--btn"
+                    onClick={() => onOpenUsage?.()}
+                    title="Inspect token usage per model"
+                  >
+                    <span>
+                      {channelUsage.total_tokens >= 1000
+                        ? `${(channelUsage.total_tokens / 1000).toFixed(1)}k`
+                        : channelUsage.total_tokens}
+                      {channelUsage.has_estimated ? "~" : ""} tok
+                    </span>
+                  </button>
                 )}
                 {toolEventCount > 0 && (
                   <span className="roster-meta-pill">

@@ -101,7 +101,9 @@ def test_packet_includes_roster_contract_and_repair_feedback() -> None:
         repair_feedback="Missing required 'target' field.",
     )
     assert "critic (Critic): Reviews drafts for flaws" in packet.system_prompt
-    assert '"action": "assign" | "reply" | "transfer" | "final"' in packet.system_prompt
+    assert (
+        '"action": "assign" | "reply" | "transfer" | "ask_human" | "final"' in packet.system_prompt
+    )
     assert "[Human] Plan a release checklist." in packet.user_prompt
     assert "[Teammate Critic] Check rollback steps." in packet.user_prompt
     assert "[System] Turn resumed." in packet.user_prompt

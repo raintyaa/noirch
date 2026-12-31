@@ -18,6 +18,7 @@ import type {
   ApprovalResponse,
   BackendConnection,
   ChannelSummary,
+  ChannelUsageResponse,
   CreateAgentRequest,
   EventEnvelope,
   GitStatusResponse,
@@ -32,6 +33,7 @@ import type {
   TaskResponse,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
+  WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "./api/types";
 import { Composer } from "./components/Composer";
@@ -118,6 +120,10 @@ export function App({
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [rolePresets, setRolePresets] = useState<RolePresetResponse[]>([]);
+  const [library, setLibrary] = useState<WorkspaceLibraryResponse | null>(null);
+  const [draftRules, setDraftRules] = useState<string[]>([]);
+  const [draftSkills, setDraftSkills] = useState<string[]>([]);
+  const [channelUsage, setChannelUsage] = useState<ChannelUsageResponse | null>(null);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
   const [channelEvents, setChannelEvents] = useState<EventEnvelope[]>([]);
@@ -245,11 +251,12 @@ export function App({
 
   const loadChannelDetails = useCallback(
     async (activeClient: NoirchClient, channelId: string) => {
-      const [transcriptRes, tasksRes, approvalsRes, eventsRes] = await Promise.all([
+      const [transcriptRes, tasksRes, approvalsRes, eventsRes, usageRes] = await Promise.all([
         activeClient.getTranscript(channelId),
         activeClient.listTasks(channelId),
         activeClient.listPendingApprovals(channelId),
         activeClient.listChannelEvents(channelId).catch(() => [] as EventEnvelope[]),
+        activeClient.getChannelUsage(channelId).catch(() => null),
       ]);
 
       if (selectedChannelRef.current !== channelId) {
@@ -260,6 +267,7 @@ export function App({
       setTasks(tasksRes);
       setApprovals(approvalsRes);
       setChannelEvents(eventsRes);
+      setChannelUsage(usageRes);
 
       const artifactLists = await Promise.all(
         tasksRes.map(async (task) => {
@@ -292,6 +300,8 @@ export function App({
         setChannels(channelsRes);
         setPinnedChannelIds(readPinnedIds(wsRes.root_dir));
         void loadGitStatus(activeClient, wsRes.is_git_repo);
+        setDraftRules((prev) => (prev.length > 0 || !wsRes.active_rules ? prev : wsRes.active_rules));
+        setDraftSkills((prev) => (prev.length > 0 || !wsRes.active_skills ? prev : wsRes.active_skills));
 
         const targetChannel =
           preferredChannelId !== undefined
@@ -314,6 +324,7 @@ export function App({
           setTasks([]);
           setApprovals([]);
           setChannelEvents([]);
+          setChannelUsage(null);
           setArtifacts([]);
           setSelectedArtifact(null);
         }
@@ -346,6 +357,17 @@ export function App({
     }
   }, []);
 
+  const loadLibrary = useCallback(async (activeClient: NoirchClient) => {
+    try {
+      const res = await activeClient.getWorkspaceLibrary();
+      setLibrary(res);
+      setDraftRules(res.active_rules);
+      setDraftSkills(res.active_skills);
+    } catch {
+      // Keep existing library state on transient failure.
+    }
+  }, []);
+
   useEffect(() => {
     if (!client) {
       setWorkspace(null);
@@ -365,6 +387,10 @@ export function App({
       setAvailableModels([]);
       setModelsError(null);
       setRolePresets([]);
+      setLibrary(null);
+      setDraftRules([]);
+      setDraftSkills([]);
+      setChannelUsage(null);
       setRecentWorkspaces([]);
       return;
     }
@@ -372,8 +398,9 @@ export function App({
     void refreshAll(client);
     void loadAvailableModels(client);
     void loadRolePresets(client);
+    void loadLibrary(client);
     void loadRecentWorkspaces(client);
-  }, [client, refreshAll, loadAvailableModels, loadRolePresets, loadRecentWorkspaces]);
+  }, [client, refreshAll, loadAvailableModels, loadRolePresets, loadLibrary, loadRecentWorkspaces]);
 
   useEffect(() => {
     if (!client || !connection || disableWebSocket) {
@@ -498,6 +525,7 @@ export function App({
       setTasks([]);
       setApprovals([]);
       setChannelEvents([]);
+      setChannelUsage(null);
       setArtifacts([]);
       setCurrentFilesPath(".");
       setProjectFiles([]);
@@ -512,9 +540,10 @@ export function App({
           : `Switched to project '${nextWorkspace.name}'.`,
       });
       await refreshAll(activeClient, null);
+      await loadLibrary(activeClient);
       await loadRecentWorkspaces(activeClient);
     },
-    [refreshAll, loadRecentWorkspaces],
+    [refreshAll, loadLibrary, loadRecentWorkspaces],
   );
 
   const handleOpenWorkspace = useCallback(
@@ -755,10 +784,47 @@ export function App({
       }
       const updated = await client.updateWorkspaceSettings(payload);
       setWorkspace(updated);
+      if (updated.active_rules) {
+        setDraftRules(updated.active_rules);
+      }
+      if (updated.active_skills) {
+        setDraftSkills(updated.active_skills);
+      }
       setBanner({ tone: "success", text: "Saved workspace policy and limits." });
     },
     [client],
   );
+
+  const handleSyncLibrary = useCallback(async () => {
+    if (!client) {
+      throw new Error("Connect to noirch serve first.");
+    }
+    const res = await client.syncWorkspaceLibrary();
+    await loadLibrary(client);
+    setBanner({
+      tone: "success",
+      text: `Synced ${res.rules_synced} rules and ${res.skills_synced} skills into local library.`,
+    });
+  }, [client, loadLibrary]);
+
+  const handleSaveLibraryDefaults = useCallback(async () => {
+    if (!client) {
+      return;
+    }
+    try {
+      const updated = await client.updateWorkspaceSettings({
+        active_rules: draftRules,
+        active_skills: draftSkills,
+      });
+      setWorkspace(updated);
+      setBanner({ tone: "success", text: "Saved selected rules & skills as workspace default." });
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to save default rules & skills.",
+      });
+    }
+  }, [client, draftRules, draftSkills]);
 
   const handleDeleteChannel = useCallback(
     async (channelId: string) => {
@@ -811,6 +877,7 @@ export function App({
           requestText,
           modelOverride,
           selectedChannelRef.current,
+          library ? { active_rules: draftRules, active_skills: draftSkills } : null,
         );
         await refreshAll(client, created.channel_id);
       } catch (err) {
@@ -821,7 +888,7 @@ export function App({
         setSubmittingRequest(false);
       }
     },
-    [client, refreshAll],
+    [client, refreshAll, library, draftRules, draftSkills],
   );
 
   const handleRespondApproval = useCallback(
@@ -1013,11 +1080,16 @@ export function App({
             messages={messages}
             approvals={approvals}
             events={channelEvents}
+            channelUsage={channelUsage}
             hasChannel={Boolean(activeChannel)}
             submitting={submittingRequest}
             onSelectAgent={() => {
               setInspectorOpen(true);
               setInspectorTab("agents");
+            }}
+            onOpenUsage={() => {
+              setInspectorOpen(true);
+              setInspectorTab("usage");
             }}
             onRespondApproval={handleRespondApproval}
           />
@@ -1027,6 +1099,9 @@ export function App({
             agents={workspace?.agents ?? []}
             leadAgentId={workspace?.lead_agent_id}
             models={availableModels}
+            library={library}
+            selectedRules={draftRules}
+            selectedSkills={draftSkills}
             isFollowup={Boolean(activeChannel)}
             disabled={!client}
             submitting={submittingRequest}
@@ -1034,6 +1109,11 @@ export function App({
             onOpenWorkspaceModal={handleOpenWorkspaceModal}
             onOpenStudio={() => handleOpenStudio()}
             onRefreshModels={() => void handleRefreshModels()}
+            onChangeLibrarySelection={(rules, skills) => {
+              setDraftRules(rules);
+              setDraftSkills(skills);
+            }}
+            onSaveLibraryDefaults={handleSaveLibraryDefaults}
             onSubmit={handleSubmitRequest}
           />
         </main>
@@ -1051,6 +1131,7 @@ export function App({
             selectedProjectFile={selectedProjectFile}
             loadingProjectFile={loadingProjectFile}
             gitStatus={gitStatus}
+            channelUsage={channelUsage}
             activeTab={inspectorTab}
             onTabChange={setInspectorTab}
             onBrowseFiles={handleBrowseFiles}
@@ -1086,9 +1167,11 @@ export function App({
         models={availableModels}
         modelsError={modelsError}
         rolePresets={rolePresets}
+        library={library}
         initialAgentId={studioInitialAgentId}
         onClose={() => setStudioOpen(false)}
         onRefreshModels={handleRefreshModels}
+        onSyncLibrary={handleSyncLibrary}
         onGetAgentDetail={handleGetAgentDetail}
         onCreateAgent={handleCreateAgent}
         onUpdateAgent={handleUpdateAgent}

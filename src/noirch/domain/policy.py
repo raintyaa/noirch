@@ -20,6 +20,7 @@ TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "grep_search": ToolCategory.READ_ONLY,
     "git_status": ToolCategory.READ_ONLY,
     "git_diff": ToolCategory.READ_ONLY,
+    "read_skill": ToolCategory.READ_ONLY,
     "write_file": ToolCategory.FILE_WRITE,
     "edit_file": ToolCategory.FILE_WRITE,
     "delete_file": ToolCategory.FILE_WRITE,
@@ -68,6 +69,13 @@ def evaluate_approval_gate(
             requires_approval=True,
             action_kind=ApprovalActionKind.LIMIT_REACHED,
             reason=limit_check.reason or "Task execution limit reached.",
+        )
+
+    if action is AgentAction.ASK_HUMAN:
+        return ApprovalGateDecision(
+            requires_approval=True,
+            action_kind=ApprovalActionKind.ASK_HUMAN,
+            reason="Agent requested human input before continuing.",
         )
 
     if action is AgentAction.FINAL and "finalize" in approval_on:

@@ -4,6 +4,8 @@ import {
   ChevronDown,
   ChevronRight,
   FileText,
+  HelpCircle,
+  Send,
   Terminal,
   XCircle,
 } from "lucide-react";
@@ -14,6 +16,7 @@ import type {
   RespondApprovalRequest,
 } from "../api/types";
 import { DiffViewer } from "./DiffViewer";
+import { MarkdownContent } from "./MarkdownContent";
 import { StatusBadge } from "./StatusBadge";
 
 export interface ApprovalCardProps {
@@ -51,6 +54,8 @@ function titleForAction(actionKind: string, toolName?: string): string {
       return "Approval Required · Agent Handoff";
     case "limit_reached":
       return "Approval Required · Execution Limit";
+    case "ask_human":
+      return "Question for You";
     case "tool_exec":
       return toolName
         ? `Approval Required · ${toolName}`
@@ -70,6 +75,7 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
   const isLimitReached = approval.action_kind === "limit_reached";
   const isHandoff = approval.action_kind === "handoff";
   const isToolExec = approval.action_kind === "tool_exec";
+  const isQuestion = approval.action_kind === "ask_human";
 
   const handoffAction =
     typeof approval.payload.action === "string" ? approval.payload.action : undefined;
@@ -118,14 +124,31 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
     setError("Add brief feedback before rejecting so the agent knows what to revise.");
   };
 
+  const handleSendAnswer = () => {
+    const trimmed = feedback.trim();
+    if (!trimmed) {
+      setError("Write a short answer or preference before sending.");
+      return;
+    }
+    void submitChoice("approve", { feedback: trimmed });
+  };
+
   return (
     <section
-      className="approval-card"
-      aria-label={`Pending approval ${approval.action_kind} from ${approval.agent_id}`}
+      className={`approval-card ${isQuestion ? "approval-card--question" : ""}`}
+      aria-label={
+        isQuestion
+          ? `Question from ${approval.agent_id}`
+          : `Pending approval ${approval.action_kind} from ${approval.agent_id}`
+      }
     >
       <div className="approval-header">
         <div className="approval-title">
-          <span className="approval-dot" aria-hidden="true" />
+          {isQuestion ? (
+            <HelpCircle size={13} aria-hidden="true" />
+          ) : (
+            <span className="approval-dot" aria-hidden="true" />
+          )}
           {isToolExec && toolCommand && <Terminal size={13} aria-hidden="true" />}
           <span>{titleForAction(approval.action_kind, toolName)}</span>
           {toolPath && <code className="approval-target-path">{toolPath}</code>}
@@ -137,7 +160,13 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
       </div>
 
       <div className="approval-body">
-        <p className="approval-summary">{approval.summary}</p>
+        {isQuestion ? (
+          <div className="approval-question-body">
+            <MarkdownContent content={approval.summary} />
+          </div>
+        ) : (
+          <p className="approval-summary">{approval.summary}</p>
+        )}
 
         {(toolCwd || (isHandoff && handoffTarget) || (isLimitReached && turnCount !== undefined)) && (
           <div className="approval-meta">
@@ -190,7 +219,39 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
         )}
 
         <div className="approval-actions-bar">
-          {isLimitReached ? (
+          {isQuestion ? (
+            <>
+              <input
+                type="text"
+                className="approval-feedback-input"
+                value={feedback}
+                onChange={(e) => {
+                  setFeedback(e.target.value);
+                  if (error) {
+                    setError(null);
+                  }
+                }}
+                placeholder="Write your answer or preference…"
+                aria-label="Answer for agent"
+                disabled={submitting}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && feedback.trim()) {
+                    e.preventDefault();
+                    handleSendAnswer();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn btn-alabaster btn-sm"
+                disabled={submitting || !feedback.trim()}
+                onClick={handleSendAnswer}
+              >
+                <Send size={12} aria-hidden="true" />
+                <span>Send Answer</span>
+              </button>
+            </>
+          ) : isLimitReached ? (
             <>
               <button
                 type="button"
@@ -231,7 +292,7 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
             </>
           )}
 
-          {!isLimitReached && (
+          {!isLimitReached && !isQuestion && (
             <input
               type="text"
               className="approval-feedback-input"
