@@ -270,6 +270,64 @@ export function sanitizeStreamingPreview(raw: string): string {
   return cleaned.trimEnd();
 }
 
+const LEADING_EXPLICIT_MENTION_RE = /^\s*(@[A-Za-z0-9_-]+)(?:[:,\s]+([\s\S]*))?$/;
+const HUMAN_QUOTE_RE =
+  /^(?:@[A-Za-z0-9_-]+\r?\n\r?\n)?((?:> \[@([A-Za-z0-9_-]+)\]:\r?\n)(?:> .*(?:\r?\n|$))*)\r?\n*([\s\S]*)$/;
+
+export function formatQuotedReplyPrompt(
+  replyText: string,
+  quote: { authorId: string; authorLabel: string; text: string },
+  options?: { routeToQuotedAgent?: boolean },
+): string {
+  const normalizedQuote = quote.text
+    .replace(/\r\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  const quotedLines = normalizedQuote
+    .split("\n")
+    .map((line) => `> ${line}`)
+    .join("\n");
+  const blockquote = `> [@${quote.authorId}]:\n${quotedLines}`;
+
+  const trimmedReply = replyText.trim();
+  const explicit = LEADING_EXPLICIT_MENTION_RE.exec(trimmedReply);
+  if (explicit) {
+    const mention = explicit[1];
+    const rest = (explicit[2] ?? "").trim();
+    return rest ? `${mention}\n\n${blockquote}\n\n${rest}` : `${mention}\n\n${blockquote}`;
+  }
+
+  if (options?.routeToQuotedAgent && quote.authorId) {
+    return trimmedReply
+      ? `@${quote.authorId}\n\n${blockquote}\n\n${trimmedReply}`
+      : `@${quote.authorId}\n\n${blockquote}`;
+  }
+
+  return trimmedReply ? `${blockquote}\n\n${trimmedReply}` : blockquote;
+}
+
+export function parseHumanQuotedMessage(
+  content: string,
+): { quoteAuthor: string | null; quoteText: string; body: string } | null {
+  const match = HUMAN_QUOTE_RE.exec(content.trim());
+  if (!match) {
+    return null;
+  }
+  const rawBlock = match[1] ?? "";
+  const quoteAuthor = match[2] ?? null;
+  const body = (match[3] ?? "").trim();
+  const lines = rawBlock.replace(/\r\n/g, "\n").trimEnd().split("\n");
+  const quoteText = lines
+    .slice(1)
+    .map((line) => line.replace(/^> ?/, ""))
+    .join("\n")
+    .trim();
+  if (!quoteText) {
+    return null;
+  }
+  return { quoteAuthor, quoteText, body };
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (

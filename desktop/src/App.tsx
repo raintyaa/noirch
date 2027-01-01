@@ -28,6 +28,7 @@ import type {
   MessageResponse,
   ProjectFileContentResponse,
   ProjectFileEntry,
+  QuotedReply,
   RecentWorkspace,
   RespondApprovalRequest,
   RolePresetResponse,
@@ -127,6 +128,8 @@ export function App({
   const [channelUsage, setChannelUsage] = useState<ChannelUsageResponse | null>(null);
   const [liveStreams, setLiveStreams] = useState<Record<string, LiveStreamState>>({});
   const [stoppingTask, setStoppingTask] = useState(false);
+  const [quotedReply, setQuotedReply] = useState<QuotedReply | null>(null);
+  const [quotedTargetApprovalId, setQuotedTargetApprovalId] = useState<string | null>(null);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
   const [channelEvents, setChannelEvents] = useState<EventEnvelope[]>([]);
@@ -396,6 +399,8 @@ export function App({
       setChannelUsage(null);
       setLiveStreams({});
       setStoppingTask(false);
+      setQuotedReply(null);
+      setQuotedTargetApprovalId(null);
       setRecentWorkspaces([]);
       return;
     }
@@ -478,11 +483,41 @@ export function App({
     };
   }, [client, connection, disableWebSocket, refreshAll, loadRecentWorkspaces]);
 
+  useEffect(() => {
+    if (
+      quotedTargetApprovalId &&
+      !approvals.some((a) => a.id === quotedTargetApprovalId)
+    ) {
+      setQuotedTargetApprovalId(null);
+      setQuotedReply(null);
+    }
+  }, [approvals, quotedTargetApprovalId]);
+
+  const handleQuoteSelection = useCallback(
+    (quote: QuotedReply) => {
+      const replyableApproval =
+        approvals.find((a) => a.action_kind !== "limit_reached") ?? null;
+      setQuotedReply(quote);
+      setQuotedTargetApprovalId(replyableApproval?.id ?? null);
+      if (!replyableApproval) {
+        composerRef.current?.focus();
+      }
+    },
+    [approvals],
+  );
+
+  const handleClearQuote = useCallback(() => {
+    setQuotedReply(null);
+    setQuotedTargetApprovalId(null);
+  }, []);
+
   const handleSelectChannel = useCallback(
     (channelId: string) => {
       setSelectedChannelId(channelId);
       selectedChannelRef.current = channelId;
       setSelectedArtifact(null);
+      setQuotedReply(null);
+      setQuotedTargetApprovalId(null);
       if (client) {
         void loadChannelDetails(client, channelId).catch((err: unknown) => {
           setBanner({
@@ -524,6 +559,8 @@ export function App({
     setChannelEvents([]);
     setArtifacts([]);
     setSelectedArtifact(null);
+    setQuotedReply(null);
+    setQuotedTargetApprovalId(null);
     composerRef.current?.focus();
   }, []);
 
@@ -561,6 +598,8 @@ export function App({
       setChannelEvents([]);
       setChannelUsage(null);
       setLiveStreams({});
+      setQuotedReply(null);
+      setQuotedTargetApprovalId(null);
       setArtifacts([]);
       setCurrentFilesPath(".");
       setProjectFiles([]);
@@ -1171,6 +1210,8 @@ export function App({
             events={channelEvents}
             channelUsage={channelUsage}
             liveStream={activeLiveStream}
+            quotedReply={quotedReply}
+            quotedApprovalId={quotedTargetApprovalId}
             hasChannel={Boolean(activeChannel)}
             submitting={submittingRequest}
             onSelectAgent={() => {
@@ -1181,6 +1222,8 @@ export function App({
               setInspectorOpen(true);
               setInspectorTab("usage");
             }}
+            onQuoteSelection={handleQuoteSelection}
+            onClearQuote={handleClearQuote}
             onRespondApproval={handleRespondApproval}
           />
 
@@ -1197,6 +1240,7 @@ export function App({
             submitting={submittingRequest}
             isWorking={Boolean(activeWorkingTask) || submittingRequest}
             stopping={stoppingTask}
+            quotedReply={quotedTargetApprovalId ? null : quotedReply}
             textareaRef={composerRef}
             onOpenWorkspaceModal={handleOpenWorkspaceModal}
             onOpenStudio={() => handleOpenStudio()}
@@ -1206,6 +1250,7 @@ export function App({
               setDraftSkills(skills);
             }}
             onSaveLibraryDefaults={handleSaveLibraryDefaults}
+            onClearQuote={handleClearQuote}
             onStop={activeWorkingTask ? () => void handleStopActiveRun() : undefined}
             onSubmit={handleSubmitRequest}
           />

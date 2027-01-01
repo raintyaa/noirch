@@ -11,15 +11,19 @@ import {
   ChevronDown,
   GitBranch,
   RefreshCw,
+  Reply,
   Send,
   Shield,
   Square,
+  X,
 } from "lucide-react";
 import type {
   AgentSummary,
+  QuotedReply,
   WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "../api/types";
+import { formatQuotedReplyPrompt } from "../utils/format";
 import { ModelPicker } from "./ModelPicker";
 import { useContainWheelScroll } from "../utils/scroll";
 
@@ -36,12 +40,14 @@ export interface ComposerProps {
   submitting: boolean;
   isWorking?: boolean;
   stopping?: boolean;
+  quotedReply?: QuotedReply | null;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   onOpenWorkspaceModal: () => void;
   onOpenStudio: () => void;
   onRefreshModels?: () => void;
   onChangeLibrarySelection?: (rules: string[], skills: string[]) => void;
   onSaveLibraryDefaults?: () => Promise<void>;
+  onClearQuote?: () => void;
   onStop?: () => void;
   onSubmit: (requestText: string, modelOverride: string | null) => Promise<void>;
 }
@@ -99,12 +105,14 @@ export function Composer({
   submitting,
   isWorking = false,
   stopping = false,
+  quotedReply = null,
   textareaRef,
   onOpenWorkspaceModal,
   onOpenStudio,
   onRefreshModels,
   onChangeLibrarySelection,
   onSaveLibraryDefaults,
+  onClearQuote,
   onStop,
   onSubmit,
 }: ComposerProps) {
@@ -279,14 +287,26 @@ export function Composer({
     textareaRef?.current?.focus();
   };
 
+  useEffect(() => {
+    if (quotedReply) {
+      textareaRef?.current?.focus();
+    }
+  }, [quotedReply, textareaRef]);
+
   const handleSend = async () => {
     const cleaned = text.trim();
     if (!cleaned || disabled || submitting || isWorking) {
       return;
     }
+    const outbound = quotedReply
+      ? formatQuotedReplyPrompt(cleaned, quotedReply, { routeToQuotedAgent: true })
+      : cleaned;
     try {
-      await onSubmit(cleaned, modelOverride.trim() || null);
+      await onSubmit(outbound, modelOverride.trim() || null);
       setText("");
+      if (quotedReply) {
+        onClearQuote?.();
+      }
     } catch {
       // Preserve draft text; parent displays the error banner.
     }
@@ -373,6 +393,29 @@ export function Composer({
             </>
           )}
         </div>
+
+        {quotedReply && (
+          <div className="quote-preview-bar quote-preview-bar--composer" role="note" aria-label="Quoted reply preview">
+            <div className="quote-preview-main">
+              <div className="quote-preview-meta">
+                <Reply size={11} aria-hidden="true" />
+                <span>Replying to {quotedReply.authorLabel}</span>
+              </div>
+              <div className="quote-preview-text">{quotedReply.text}</div>
+            </div>
+            {onClearQuote && (
+              <button
+                type="button"
+                className="quote-preview-close"
+                aria-label="Remove quoted reply"
+                title="Remove quote"
+                onClick={onClearQuote}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
 
         <textarea
           ref={textareaRef}

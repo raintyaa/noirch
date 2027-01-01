@@ -188,6 +188,12 @@ export interface LiveStreamState {
   text: string;
 }
 
+export interface QuotedReply {
+  authorId: string;
+  authorLabel: string;
+  text: string;
+}
+
 export type WorkspaceTemplate = "coding" | "general";
 export type WorkspaceLayout = "hidden" | "root";
 

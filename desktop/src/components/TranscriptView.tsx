@@ -7,6 +7,7 @@ import {
   Copy,
   CornerDownRight,
   FileCode2,
+  Reply,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -17,6 +18,7 @@ import type {
   EventEnvelope,
   LiveStreamState,
   MessageResponse,
+  QuotedReply,
   RespondApprovalRequest,
   TaskResponse,
   WorkspaceResponse,
@@ -25,6 +27,7 @@ import {
   copyTextToClipboard,
   formatAgentNickname,
   formatRelativeTime,
+  parseHumanQuotedMessage,
   sanitizeStreamingPreview,
   stripMarkdownPreview,
 } from "../utils/format";
@@ -42,10 +45,14 @@ export interface TranscriptViewProps {
   events?: EventEnvelope[];
   channelUsage?: ChannelUsageResponse | null;
   liveStream?: LiveStreamState | null;
+  quotedReply?: QuotedReply | null;
+  quotedApprovalId?: string | null;
   hasChannel: boolean;
   submitting?: boolean;
   onSelectAgent?: (agentId: string) => void;
   onOpenUsage?: () => void;
+  onQuoteSelection?: (quote: QuotedReply) => void;
+  onClearQuote?: () => void;
   onRespondApproval: (approvalId: string, payload: RespondApprovalRequest) => Promise<void>;
 }
 
@@ -231,12 +238,17 @@ export function TranscriptView({
   events = [],
   channelUsage = null,
   liveStream = null,
+  quotedReply = null,
+  quotedApprovalId = null,
   hasChannel,
   submitting = false,
   onSelectAgent,
   onOpenUsage,
+  onQuoteSelection,
+  onClearQuote,
   onRespondApproval,
 }: TranscriptViewProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
   const msgRefs = useRef<Map<string, HTMLElement>>(new Map());
@@ -248,6 +260,13 @@ export function TranscriptView({
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [hoveredNavId, setHoveredNavId] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [selectionAnchor, setSelectionAnchor] = useState<{
+    authorId: string;
+    authorLabel: string;
+    text: string;
+    top: number;
+    left: number;
+  } | null>(null);
 
   const agents = workspace?.agents ?? [];
   const workspaceDisplayName = workspace
@@ -438,6 +457,27 @@ export function TranscriptView({
     }
   };
 
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed || !sel.toString().trim()) {
+        setSelectionAnchor(null);
+      }
+    };
+    document.addEventListener("selectionchange", handleSelectionChange);
+    return () => document.removeEventListener("selectionchange", handleSelectionChange);
+  }, []);
+
+  useEffect(() => {
+    const container = scrollRef.current;
+    if (!container) {
+      return;
+    }
+    const clearOnScroll = () => setSelectionAnchor(null);
+    container.addEventListener("scroll", clearOnScroll, { passive: true });
+    return () => container.removeEventListener("scroll", clearOnScroll);
+  }, [hasChannel, messages.length, approvals.length]);
+
   if (!hasChannel && messages.length === 0 && approvals.length === 0 && !activeActivity && !showLiveStream) {
     return (
       <div className="transcript-scroll transcript-scroll--empty">
@@ -486,12 +526,63 @@ export function TranscriptView({
     ? formatAgentNickname(liveStream.model || streamAgent?.model || "", streamRoleLabel)
     : null;
 
+  const updateSelectionPopover = () => {
+    if (!onQuoteSelection) {
+      return;
+    }
+    const stageEl = stageRef.current;
+    const sel = window.getSelection();
+    if (!stageEl || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (text.length < 2) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const ancestor = range.commonAncestorContainer;
+    const el =
+      ancestor.nodeType === Node.ELEMENT_NODE
+        ? (ancestor as Element)
+        : ancestor.parentElement;
+    const quoteHost = el?.closest("[data-quote-author]") as HTMLElement | null;
+    if (!quoteHost || !stageEl.contains(quoteHost)) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const authorId = quoteHost.dataset.quoteAuthor ?? "";
+    if (!authorId) {
+      setSelectionAnchor(null);
+      return;
+    }
+    const authorLabel = quoteHost.dataset.quoteLabel || `@${authorId}`;
+    const stageRect = stageEl.getBoundingClientRect();
+    const rawRect =
+      typeof range.getBoundingClientRect === "function"
+        ? range.getBoundingClientRect()
+        : quoteHost.getBoundingClientRect();
+    const rect =
+      rawRect.width === 0 && rawRect.height === 0
+        ? quoteHost.getBoundingClientRect()
+        : rawRect;
+    const rawLeft = rect.left - stageRect.left + rect.width / 2 - 42;
+    const maxLeft = Math.max(12, stageRect.width - 104);
+    const left = Math.min(Math.max(12, rawLeft), maxLeft);
+    const aboveTop = rect.top - stageRect.top - 36;
+    const top = aboveTop >= 8 ? aboveTop : Math.max(8, rect.bottom - stageRect.top + 8);
+    setSelectionAnchor({ authorId, authorLabel, text, top, left });
+  };
+
   return (
-    <div className="transcript-stage">
+    <div ref={stageRef} className="transcript-stage">
       <div
         ref={scrollRef}
         className={`transcript-scroll ${showMinimap ? "transcript-scroll--with-minimap" : ""}`}
         aria-label="Channel transcript"
+        onMouseUp={updateSelectionPopover}
+        onKeyUp={updateSelectionPopover}
       >
         <div className="transcript-column">
           {agents.length > 0 && (
@@ -586,6 +677,7 @@ export function TranscriptView({
             if (msg.author_kind === "human") {
               prevAgentId = null;
               const highlighted = highlightedMsgId === msg.id;
+              const parsedQuote = parseHumanQuotedMessage(msg.content);
               return (
                 <article
                   key={msg.id}
@@ -594,7 +686,23 @@ export function TranscriptView({
                   className={`turn-human ${highlighted ? "turn-jump-highlight" : ""}`}
                 >
                   <div className="turn-human-bubble">
-                    <div className="turn-human-content">{msg.content}</div>
+                    {parsedQuote ? (
+                      <>
+                        <div className="turn-human-quote">
+                          {parsedQuote.quoteAuthor && (
+                            <span className="turn-human-quote-author">
+                              @{parsedQuote.quoteAuthor}
+                            </span>
+                          )}
+                          <span className="turn-human-quote-text">{parsedQuote.quoteText}</span>
+                        </div>
+                        {parsedQuote.body && (
+                          <div className="turn-human-content">{parsedQuote.body}</div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="turn-human-content">{msg.content}</div>
+                    )}
                     <div className="turn-human-meta">
                       <span>You</span>
                       <time className="msg-time" dateTime={msg.created_at}>
@@ -666,7 +774,11 @@ export function TranscriptView({
                           <span>replying to @{replySource}</span>
                         </div>
                       )}
-                      <div className="turn-agent-content">
+                      <div
+                        className="turn-agent-content"
+                        data-quote-author={msg.author_id}
+                        data-quote-label={nick.full}
+                      >
                         <MarkdownContent content={msg.content} />
                       </div>
                       <div className="turn-agent-footer">
@@ -706,7 +818,12 @@ export function TranscriptView({
 
           {approvals.map((approval) => (
             <div key={approval.id} className="turn-approval-slot">
-              <ApprovalCard approval={approval} onRespond={onRespondApproval} />
+              <ApprovalCard
+                approval={approval}
+                quotedReply={quotedApprovalId === approval.id ? quotedReply : null}
+                onClearQuote={onClearQuote}
+                onRespond={onRespondApproval}
+              />
             </div>
           ))}
 
@@ -796,6 +913,33 @@ export function TranscriptView({
           <div ref={endRef} />
         </div>
       </div>
+
+      {selectionAnchor && onQuoteSelection && (
+        <div
+          className="selection-reply-popover"
+          role="toolbar"
+          aria-label="Reply to selected text"
+          style={{ top: selectionAnchor.top, left: selectionAnchor.left }}
+        >
+          <button
+            type="button"
+            className="selection-reply-btn"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              onQuoteSelection({
+                authorId: selectionAnchor.authorId,
+                authorLabel: selectionAnchor.authorLabel,
+                text: selectionAnchor.text,
+              });
+              window.getSelection()?.removeAllRanges();
+              setSelectionAnchor(null);
+            }}
+          >
+            <Reply size={12} aria-hidden="true" />
+            <span>Reply</span>
+          </button>
+        </div>
+      )}
 
       {showMinimap && (
         <nav className="transcript-minimap" aria-label="Message navigator">

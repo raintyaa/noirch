@@ -1216,4 +1216,119 @@ describe("App workbench (Warm Graphite Studio)", () => {
     });
     expect(screen.queryByRole("button", { name: "Stop running agent" })).not.toBeInTheDocument();
   });
+
+  it("renders markdown inside finalize approval card instead of raw markdown tokens", async () => {
+    const { client } = buildFakeClient();
+    const mdApproval: ApprovalResponse = {
+      ...APPROVALS[0],
+      action_kind: "finalize",
+      summary: "## Ringkasan Final\n\n- **Jalur utama**: Remotion\n- *Risiko*: IP karakter",
+    };
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue([mdApproval]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    const heading = await screen.findByRole("heading", { level: 2, name: "Ringkasan Final" });
+    expect(heading).toBeInTheDocument();
+    expect(heading.closest(".approval-summary-markdown")?.querySelector("strong")?.textContent).toBe(
+      "Jalur utama",
+    );
+    expect(screen.getByLabelText("Rejection feedback").tagName).toBe("TEXTAREA");
+  });
+
+  it("shows floating Reply popover on selected agent text and quotes into Composer or ApprovalCard", async () => {
+    const { client, createTask, respondApproval } = buildFakeClient();
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+
+    const { container } = render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Launch checklist draft").length).toBeGreaterThan(0);
+    });
+
+    const criticContent = container.querySelector(
+      '.turn-agent-content[data-quote-author="critic"]',
+    ) as HTMLElement;
+    expect(criticContent).toBeTruthy();
+
+    const range = document.createRange();
+    range.selectNodeContents(criticContent);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+
+    fireEvent.mouseUp(criticContent);
+    const replyBtn = await screen.findByRole("button", { name: "Reply" });
+    fireEvent.click(replyBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("note", { name: "Quoted reply preview" })).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Task request"), {
+      target: { value: "Bahas poin ini lebih detail" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(createTask).toHaveBeenCalledWith(
+        expect.stringContaining("@critic\n\n> [@critic]:\n>"),
+        null,
+        "ch-alpha",
+        { active_rules: ["builtin:natural-team", "builtin:token-saver"], active_skills: [] },
+      );
+    });
+
+    // Now test quoting while an approval card is pending -> routes into ApprovalCard feedback.
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue(APPROVALS);
+    fireEvent.click(screen.getByTitle("Launch checklist draft · @strategist"));
+    await waitFor(() => {
+      expect(screen.getByLabelText("Rejection feedback")).toBeInTheDocument();
+    });
+
+    const criticAgain = container.querySelector(
+      '.turn-agent-content[data-quote-author="critic"]',
+    ) as HTMLElement;
+    const range2 = document.createRange();
+    range2.selectNodeContents(criticAgain);
+    const sel2 = window.getSelection();
+    sel2?.removeAllRanges();
+    sel2?.addRange(range2);
+    fireEvent.mouseUp(criticAgain);
+
+    const replyBtn2 = await screen.findByRole("button", { name: "Reply" });
+    fireEvent.click(replyBtn2);
+
+    fireEvent.change(screen.getByLabelText("Rejection feedback"), {
+      target: { value: "Revisi bagian ini" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+
+    await waitFor(() => {
+      expect(respondApproval).toHaveBeenCalledWith("apr-1", {
+        choice: "reject",
+        feedback: expect.stringContaining("> [@critic]:\n>"),
+      });
+    });
+  });
 });

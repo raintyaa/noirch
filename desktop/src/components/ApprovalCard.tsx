@@ -5,22 +5,29 @@ import {
   ChevronRight,
   FileText,
   HelpCircle,
+  Reply,
   Send,
   Terminal,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
   ApprovalChoice,
   ApprovalResponse,
   ProposedArtifact,
+  QuotedReply,
   RespondApprovalRequest,
 } from "../api/types";
+import { formatQuotedReplyPrompt } from "../utils/format";
+import { useContainWheelScroll } from "../utils/scroll";
 import { DiffViewer } from "./DiffViewer";
 import { MarkdownContent } from "./MarkdownContent";
 import { StatusBadge } from "./StatusBadge";
 
 export interface ApprovalCardProps {
   approval: ApprovalResponse;
+  quotedReply?: QuotedReply | null;
+  onClearQuote?: () => void;
   onRespond: (approvalId: string, payload: RespondApprovalRequest) => Promise<void>;
 }
 
@@ -65,30 +72,49 @@ function titleForAction(actionKind: string, toolName?: string): string {
   }
 }
 
-export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
+export function ApprovalCard({
+  approval,
+  quotedReply = null,
+  onClearQuote,
+  onRespond,
+}: ApprovalCardProps) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [expandedArtifacts, setExpandedArtifacts] = useState<Record<string, boolean>>({});
+  const [summaryExpanded, setSummaryExpanded] = useState(false);
   const answerRef = useRef<HTMLTextAreaElement | null>(null);
+  const rejectInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const summaryRef = useRef<HTMLDivElement | null>(null);
 
   const proposedArtifacts = extractProposedArtifacts(approval.payload);
   const isLimitReached = approval.action_kind === "limit_reached";
   const isHandoff = approval.action_kind === "handoff";
   const isToolExec = approval.action_kind === "tool_exec";
   const isQuestion = approval.action_kind === "ask_human";
+  const isLongSummary = !isQuestion && approval.summary.length > 650;
+
+  useContainWheelScroll(summaryRef, isLongSummary && !summaryExpanded);
 
   useEffect(() => {
-    if (!isQuestion) {
-      return;
-    }
-    const node = answerRef.current;
+    const node = isQuestion ? answerRef.current : rejectInputRef.current;
     if (!node) {
       return;
     }
     node.style.height = "auto";
-    node.style.height = `${Math.min(node.scrollHeight, 180)}px`;
-  }, [feedback, isQuestion]);
+    node.style.height = `${Math.min(node.scrollHeight, isQuestion ? 180 : 160)}px`;
+  }, [feedback, isQuestion, isLimitReached]);
+
+  useEffect(() => {
+    if (!quotedReply) {
+      return;
+    }
+    if (isQuestion) {
+      answerRef.current?.focus();
+    } else if (!isLimitReached) {
+      rejectInputRef.current?.focus();
+    }
+  }, [quotedReply, isQuestion, isLimitReached]);
 
   const handoffAction =
     typeof approval.payload.action === "string" ? approval.payload.action : undefined;
@@ -121,6 +147,9 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
     try {
       await onRespond(approval.id, { choice, ...extra });
       setFeedback("");
+      if (quotedReply) {
+        onClearQuote?.();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit approval decision.");
     } finally {
@@ -131,7 +160,10 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
   const handleReject = () => {
     const trimmed = feedback.trim();
     if (trimmed) {
-      void submitChoice("reject", { feedback: trimmed });
+      const outbound = quotedReply
+        ? formatQuotedReplyPrompt(trimmed, quotedReply, { routeToQuotedAgent: false })
+        : trimmed;
+      void submitChoice("reject", { feedback: outbound });
       return;
     }
     setError("Add brief feedback before rejecting so the agent knows what to revise.");
@@ -143,7 +175,25 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
       setError("Write a short answer or preference before sending.");
       return;
     }
-    void submitChoice("approve", { feedback: trimmed });
+    const outbound = quotedReply
+      ? formatQuotedReplyPrompt(trimmed, quotedReply, { routeToQuotedAgent: false })
+      : trimmed;
+    void submitChoice("approve", { feedback: outbound });
+  };
+
+  const insertNewlineAtCaret = (
+    target: HTMLTextAreaElement,
+    currentValue: string,
+    setter: (next: string) => void,
+  ) => {
+    const start = target.selectionStart ?? currentValue.length;
+    const end = target.selectionEnd ?? currentValue.length;
+    const nextValue = `${currentValue.slice(0, start)}\n${currentValue.slice(end)}`;
+    const nextCaret = start + 1;
+    setter(nextValue);
+    window.requestAnimationFrame(() => {
+      target.setSelectionRange(nextCaret, nextCaret);
+    });
   };
 
   return (
@@ -174,11 +224,36 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
 
       <div className="approval-body">
         {isQuestion ? (
-          <div className="approval-question-body">
+          <div
+            className="approval-question-body"
+            data-quote-author={approval.agent_id}
+            data-quote-label={`@${approval.agent_id}`}
+          >
             <MarkdownContent content={approval.summary} />
           </div>
         ) : (
-          <p className="approval-summary">{approval.summary}</p>
+          <div className="approval-summary-wrap">
+            <div
+              ref={summaryRef}
+              className={`approval-summary-markdown ${
+                isLongSummary && !summaryExpanded ? "approval-summary-markdown--clamped" : ""
+              }`}
+              data-quote-author={approval.agent_id}
+              data-quote-label={`@${approval.agent_id}`}
+            >
+              <MarkdownContent content={approval.summary} />
+            </div>
+            {isLongSummary && (
+              <button
+                type="button"
+                className="approval-expand-btn"
+                onClick={() => setSummaryExpanded((prev) => !prev)}
+                aria-expanded={summaryExpanded}
+              >
+                {summaryExpanded ? "Collapse draft" : "Expand full draft"}
+              </button>
+            )}
+          </div>
         )}
 
         {(toolCwd || (isHandoff && handoffTarget) || (isLimitReached && turnCount !== undefined)) && (
@@ -231,6 +306,29 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
           </div>
         )}
 
+        {quotedReply && !isLimitReached && (
+          <div className="quote-preview-bar" role="note" aria-label="Quoted reply preview">
+            <div className="quote-preview-main">
+              <div className="quote-preview-meta">
+                <Reply size={11} aria-hidden="true" />
+                <span>Replying to {quotedReply.authorLabel}</span>
+              </div>
+              <div className="quote-preview-text">{quotedReply.text}</div>
+            </div>
+            {onClearQuote && (
+              <button
+                type="button"
+                className="quote-preview-close"
+                aria-label="Remove quoted reply"
+                title="Remove quote"
+                onClick={onClearQuote}
+              >
+                <X size={12} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+
         {isQuestion ? (
           <div className="question-reply-box">
             <textarea
@@ -254,15 +352,7 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
                 }
                 if (e.ctrlKey || e.metaKey) {
                   e.preventDefault();
-                  const target = e.currentTarget;
-                  const start = target.selectionStart ?? feedback.length;
-                  const end = target.selectionEnd ?? feedback.length;
-                  const nextValue = `${feedback.slice(0, start)}\n${feedback.slice(end)}`;
-                  const nextCaret = start + 1;
-                  setFeedback(nextValue);
-                  window.requestAnimationFrame(() => {
-                    target.setSelectionRange(nextCaret, nextCaret);
-                  });
+                  insertNewlineAtCaret(e.currentTarget, feedback, setFeedback);
                   return;
                 }
                 if (!e.shiftKey && !e.altKey) {
@@ -339,9 +429,11 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
             )}
 
             {!isLimitReached && (
-              <input
-                type="text"
-                className="approval-feedback-input"
+              <textarea
+                ref={rejectInputRef}
+                rows={1}
+                spellCheck={false}
+                className="approval-feedback-textarea"
                 value={feedback}
                 onChange={(e) => {
                   setFeedback(e.target.value);
@@ -353,9 +445,17 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
                 aria-label="Rejection feedback"
                 disabled={submitting}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && feedback.trim()) {
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing) {
+                    return;
+                  }
+                  if (e.ctrlKey || e.metaKey) {
                     e.preventDefault();
-                    void submitChoice("reject", { feedback: feedback.trim() });
+                    insertNewlineAtCaret(e.currentTarget, feedback, setFeedback);
+                    return;
+                  }
+                  if (!e.shiftKey && !e.altKey && feedback.trim()) {
+                    e.preventDefault();
+                    handleReject();
                   }
                 }}
               />

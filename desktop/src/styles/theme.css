@@ -2393,6 +2393,161 @@ select:focus-visible {
   color: var(--text-primary);
 }
 
+.approval-summary-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.approval-summary-markdown {
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.approval-summary-markdown--clamped {
+  max-height: 340px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.approval-expand-btn {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--semantic-amber-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.approval-expand-btn:hover {
+  text-decoration: underline;
+}
+
+.selection-reply-popover {
+  position: absolute;
+  z-index: 25;
+  pointer-events: auto;
+}
+
+.selection-reply-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.selection-reply-btn:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--semantic-sage-border);
+  color: var(--semantic-sage-text);
+}
+
+.quote-preview-bar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--semantic-sage-text);
+  background: var(--bg-canvas);
+}
+
+.quote-preview-bar--composer {
+  margin: 0 2px;
+}
+
+.quote-preview-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quote-preview-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--semantic-sage-text);
+}
+
+.quote-preview-text {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.quote-preview-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.quote-preview-close:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.turn-human-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 6px;
+  padding: 5px 9px;
+  border-radius: var(--radius-xs);
+  border-left: 2px solid var(--semantic-sage-text);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.turn-human-quote-author {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--semantic-sage-text);
+}
+
+.turn-human-quote-text {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .approval-meta {
   display: flex;
   flex-wrap: wrap;
@@ -2465,27 +2620,37 @@ select:focus-visible {
 
 .approval-actions-bar {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
-.approval-feedback-input {
+.approval-feedback-input,
+.approval-feedback-textarea {
   flex: 1;
-  min-width: 120px;
-  height: 26px;
-  padding: 0 9px;
+  min-width: 140px;
+  min-height: 30px;
+  max-height: 160px;
+  padding: 6px 9px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--bg-canvas);
   color: var(--text-primary);
+  font-family: inherit;
   font-size: 12px;
+  line-height: 1.4;
+  resize: none;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 
-.approval-feedback-input::placeholder {
+.approval-feedback-input::placeholder,
+.approval-feedback-textarea::placeholder {
   color: var(--text-muted);
 }
 
-.approval-feedback-input:focus {
+.approval-feedback-input:focus,
+.approval-feedback-textarea:focus {
   outline: none;
   border-color: var(--border-strong);
 }
