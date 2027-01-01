@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
@@ -70,12 +70,25 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
   const [expandedArtifacts, setExpandedArtifacts] = useState<Record<string, boolean>>({});
+  const answerRef = useRef<HTMLTextAreaElement | null>(null);
 
   const proposedArtifacts = extractProposedArtifacts(approval.payload);
   const isLimitReached = approval.action_kind === "limit_reached";
   const isHandoff = approval.action_kind === "handoff";
   const isToolExec = approval.action_kind === "tool_exec";
   const isQuestion = approval.action_kind === "ask_human";
+
+  useEffect(() => {
+    if (!isQuestion) {
+      return;
+    }
+    const node = answerRef.current;
+    if (!node) {
+      return;
+    }
+    node.style.height = "auto";
+    node.style.height = `${Math.min(node.scrollHeight, 180)}px`;
+  }, [feedback, isQuestion]);
 
   const handoffAction =
     typeof approval.payload.action === "string" ? approval.payload.action : undefined;
@@ -218,9 +231,114 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
           </div>
         )}
 
-        <div className="approval-actions-bar">
-          {isQuestion ? (
-            <>
+        {isQuestion ? (
+          <div className="question-reply-box">
+            <textarea
+              ref={answerRef}
+              className="question-reply-textarea"
+              rows={2}
+              spellCheck={false}
+              value={feedback}
+              onChange={(e) => {
+                setFeedback(e.target.value);
+                if (error) {
+                  setError(null);
+                }
+              }}
+              placeholder="Write your answer or preference… (Enter to send, Shift/Ctrl+Enter for newline)"
+              aria-label="Answer for agent"
+              disabled={submitting}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.nativeEvent.isComposing) {
+                  return;
+                }
+                if (e.ctrlKey || e.metaKey) {
+                  e.preventDefault();
+                  const target = e.currentTarget;
+                  const start = target.selectionStart ?? feedback.length;
+                  const end = target.selectionEnd ?? feedback.length;
+                  const nextValue = `${feedback.slice(0, start)}\n${feedback.slice(end)}`;
+                  const nextCaret = start + 1;
+                  setFeedback(nextValue);
+                  window.requestAnimationFrame(() => {
+                    target.setSelectionRange(nextCaret, nextCaret);
+                  });
+                  return;
+                }
+                if (!e.shiftKey && !e.altKey) {
+                  e.preventDefault();
+                  if (feedback.trim()) {
+                    handleSendAnswer();
+                  }
+                }
+              }}
+            />
+            <div className="question-reply-actions">
+              <button
+                type="button"
+                className="btn-ghost-danger"
+                disabled={submitting}
+                onClick={() => void submitChoice("cancel")}
+                title="Cancel run"
+                aria-label="Cancel"
+              >
+                <XCircle size={13} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className="btn btn-alabaster btn-sm"
+                disabled={submitting || !feedback.trim()}
+                onClick={handleSendAnswer}
+              >
+                <Send size={12} aria-hidden="true" />
+                <span>Send Answer</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="approval-actions-bar">
+            {isLimitReached ? (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-alabaster btn-sm"
+                  disabled={submitting}
+                  onClick={() => void submitChoice("extend", { extra_turns: 4 })}
+                >
+                  Extend +4 turns
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={submitting}
+                  onClick={() => void submitChoice("finalize_draft")}
+                >
+                  Finalize Draft
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-alabaster btn-sm"
+                  disabled={submitting}
+                  onClick={() => void submitChoice("approve")}
+                >
+                  <Check size={13} aria-hidden="true" />
+                  <span>Approve</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={submitting}
+                  onClick={handleReject}
+                >
+                  Reject
+                </button>
+              </>
+            )}
+
+            {!isLimitReached && (
               <input
                 type="text"
                 className="approval-feedback-input"
@@ -231,101 +349,30 @@ export function ApprovalCard({ approval, onRespond }: ApprovalCardProps) {
                     setError(null);
                   }
                 }}
-                placeholder="Write your answer or preference…"
-                aria-label="Answer for agent"
+                placeholder="Feedback for revision…"
+                aria-label="Rejection feedback"
                 disabled={submitting}
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && feedback.trim()) {
                     e.preventDefault();
-                    handleSendAnswer();
+                    void submitChoice("reject", { feedback: feedback.trim() });
                   }
                 }}
               />
-              <button
-                type="button"
-                className="btn btn-alabaster btn-sm"
-                disabled={submitting || !feedback.trim()}
-                onClick={handleSendAnswer}
-              >
-                <Send size={12} aria-hidden="true" />
-                <span>Send Answer</span>
-              </button>
-            </>
-          ) : isLimitReached ? (
-            <>
-              <button
-                type="button"
-                className="btn btn-alabaster btn-sm"
-                disabled={submitting}
-                onClick={() => void submitChoice("extend", { extra_turns: 4 })}
-              >
-                Extend +4 turns
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={submitting}
-                onClick={() => void submitChoice("finalize_draft")}
-              >
-                Finalize Draft
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="btn btn-alabaster btn-sm"
-                disabled={submitting}
-                onClick={() => void submitChoice("approve")}
-              >
-                <Check size={13} aria-hidden="true" />
-                <span>Approve</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                disabled={submitting}
-                onClick={handleReject}
-              >
-                Reject
-              </button>
-            </>
-          )}
+            )}
 
-          {!isLimitReached && !isQuestion && (
-            <input
-              type="text"
-              className="approval-feedback-input"
-              value={feedback}
-              onChange={(e) => {
-                setFeedback(e.target.value);
-                if (error) {
-                  setError(null);
-                }
-              }}
-              placeholder="Feedback for revision…"
-              aria-label="Rejection feedback"
+            <button
+              type="button"
+              className="btn-ghost-danger"
               disabled={submitting}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && feedback.trim()) {
-                  e.preventDefault();
-                  void submitChoice("reject", { feedback: feedback.trim() });
-                }
-              }}
-            />
-          )}
-
-          <button
-            type="button"
-            className="btn-ghost-danger"
-            disabled={submitting}
-            onClick={() => void submitChoice("cancel")}
-            title="Cancel run"
-            aria-label="Cancel"
-          >
-            <XCircle size={13} aria-hidden="true" />
-          </button>
-        </div>
+              onClick={() => void submitChoice("cancel")}
+              title="Cancel run"
+              aria-label="Cancel"
+            >
+              <XCircle size={13} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

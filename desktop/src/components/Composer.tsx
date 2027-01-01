@@ -289,7 +289,20 @@ export function Composer({
     if (event.key !== "Enter" || event.nativeEvent.isComposing) {
       return;
     }
-    if (event.ctrlKey || event.metaKey || (!event.shiftKey && !event.altKey)) {
+    if (event.ctrlKey || event.metaKey) {
+      event.preventDefault();
+      const target = event.currentTarget;
+      const start = target.selectionStart ?? text.length;
+      const end = target.selectionEnd ?? text.length;
+      const nextValue = `${text.slice(0, start)}\n${text.slice(end)}`;
+      const nextCaret = start + 1;
+      setText(nextValue);
+      window.requestAnimationFrame(() => {
+        target.setSelectionRange(nextCaret, nextCaret);
+      });
+      return;
+    }
+    if (!event.shiftKey && !event.altKey) {
       event.preventDefault();
       void handleSend();
     }
@@ -362,8 +375,8 @@ export function Composer({
           onKeyDown={handleKeyDown}
           placeholder={
             isFollowup
-              ? "Reply in this thread · Enter to send, Shift+Enter for newline"
-              : "Start a new run · Enter to send, Shift+Enter for newline"
+              ? "Reply in this thread · Enter to send, Shift/Ctrl+Enter for newline"
+              : "Start a new run · Enter to send, Shift/Ctrl+Enter for newline"
           }
           aria-label="Task request"
           disabled={disabled || submitting}

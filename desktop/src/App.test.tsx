@@ -1057,11 +1057,16 @@ describe("App workbench (Warm Graphite Studio)", () => {
       expect(screen.getByText("Question for You")).toBeInTheDocument();
     });
 
-    // Answer ask_human question.
-    fireEvent.change(screen.getByLabelText("Answer for agent"), {
-      target: { value: "Dark editorial" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+    // Answer ask_human question using wrapping textarea (Ctrl+Enter newline, Enter send).
+    const answerBox = screen.getByLabelText("Answer for agent") as HTMLTextAreaElement;
+    expect(answerBox.tagName).toBe("TEXTAREA");
+    fireEvent.change(answerBox, { target: { value: "Dark editorial" } });
+    fireEvent.keyDown(answerBox, { key: "Enter", ctrlKey: true });
+    expect(answerBox.value).toBe("Dark editorial\n");
+    expect(respondApproval).not.toHaveBeenCalled();
+
+    fireEvent.change(answerBox, { target: { value: "Dark editorial" } });
+    fireEvent.keyDown(answerBox, { key: "Enter" });
     await waitFor(() => {
       expect(respondApproval).toHaveBeenCalledWith("apr-q-1", {
         choice: "approve",
@@ -1121,9 +1126,13 @@ describe("App workbench (Warm Graphite Studio)", () => {
       expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
     });
 
-    const textarea = screen.getByLabelText("Task request");
+    const textarea = screen.getByLabelText("Task request") as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: "Hello line 1" } });
     fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(createTask).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: "Enter", ctrlKey: true });
+    expect(textarea.value).toBe("Hello line 1\n");
     expect(createTask).not.toHaveBeenCalled();
 
     fireEvent.keyDown(textarea, { key: "Enter" });

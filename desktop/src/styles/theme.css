@@ -1810,6 +1810,45 @@ select:focus-visible {
   color: var(--text-secondary);
 }
 
+.question-reply-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.question-reply-textarea {
+  width: 100%;
+  min-height: 46px;
+  max-height: 180px;
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+  overflow-y: auto;
+  word-break: break-word;
+  transition: border-color 140ms ease;
+}
+
+.question-reply-textarea:focus {
+  border-color: var(--border-strong);
+  outline: none;
+}
+
+.question-reply-textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.question-reply-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 /* 6-tab Inspector Support */
 .inspector-tabs--three {
   grid-template-columns: repeat(3, minmax(0, 1fr));
