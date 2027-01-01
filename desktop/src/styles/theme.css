@@ -893,11 +893,50 @@ select:focus-visible {
 
 /* Center Stage */
 .center-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   background: var(--bg-canvas);
+}
+
+.center-drop-overlay {
+  position: absolute;
+  inset: 12px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--radius-lg);
+  border: 2px dashed var(--semantic-sage-border);
+  background: rgba(20, 20, 17, 0.78);
+  backdrop-filter: blur(4px);
+  pointer-events: none;
+}
+
+.center-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 24px 32px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--semantic-sage-text);
+  font-size: 13px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.42);
+}
+
+.center-drop-card strong {
+  color: var(--text-primary);
+  font-size: 14px;
+}
+
+.center-drop-card span {
+  color: var(--text-muted);
+  font-size: 12px;
 }
 
 .banner {
@@ -2712,6 +2751,11 @@ select:focus-visible {
 
 .composer-card:focus-within {
   border-color: var(--border-strong);
+}
+
+.composer-card--dragging {
+  border-color: var(--semantic-sage-text);
+  box-shadow: 0 0 0 2px var(--semantic-sage-bg), var(--shadow-composer);
 }
 
 .composer-context-strip {

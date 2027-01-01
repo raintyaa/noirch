@@ -1419,4 +1419,60 @@ describe("App workbench (Warm Graphite Studio)", () => {
       });
     });
   });
+
+  it("supports drag-and-drop onto center pane and global window paste for Win+V screenshots", async () => {
+    const { client, uploadImage } = buildFakeClient();
+
+    const { container } = render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    const centerPane = container.querySelector(".center-pane") as HTMLElement;
+    const dropped = new File([new Uint8Array([137, 80, 78, 71])], "dragged.png", {
+      type: "image/png",
+    });
+
+    fireEvent.dragEnter(centerPane, {
+      dataTransfer: { types: ["Files"], files: [dropped], items: [] },
+    });
+    expect(screen.getByText("Drop image(s) to attach")).toBeInTheDocument();
+
+    fireEvent.drop(centerPane, {
+      dataTransfer: { types: ["Files"], files: [dropped], items: [] },
+    });
+
+    await waitFor(() => {
+      expect(uploadImage).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText("Attached images")).toBeInTheDocument();
+    });
+
+    // Global window paste works even when textarea is not focused (e.g. Win+V clipboard history).
+    const pasted = new File([new Uint8Array([137, 80, 78, 71])], "winv.png", {
+      type: "image/png",
+    });
+    const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, "clipboardData", {
+      value: {
+        files: [pasted],
+        items: [{ kind: "file", getAsFile: () => pasted }],
+      },
+    });
+    window.dispatchEvent(pasteEvent);
+
+    await waitFor(() => {
+      expect(uploadImage).toHaveBeenCalledTimes(2);
+    });
+  });
 });

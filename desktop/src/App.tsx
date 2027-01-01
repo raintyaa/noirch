@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ImagePlus } from "lucide-react";
 import { NoirchClient } from "./api/client";
 import {
   closeWindow,
@@ -50,7 +51,7 @@ import { Sidebar } from "./components/Sidebar";
 import { StudioModal } from "./components/StudioModal";
 import { TranscriptView } from "./components/TranscriptView";
 import { WorkspaceModal } from "./components/WorkspaceModal";
-import { cleanDisplayPath } from "./utils/format";
+import { cleanDisplayPath, extractImageFilesFromDataTransfer } from "./utils/format";
 
 export interface AppProps {
   initialConnection?: BackendConnection;
@@ -130,6 +131,8 @@ export function App({
   const [stoppingTask, setStoppingTask] = useState(false);
   const [quotedReply, setQuotedReply] = useState<QuotedReply | null>(null);
   const [quotedTargetApprovalId, setQuotedTargetApprovalId] = useState<string | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+  const [pendingDroppedImages, setPendingDroppedImages] = useState<File[]>([]);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
   const [channelEvents, setChannelEvents] = useState<EventEnvelope[]>([]);
@@ -149,6 +152,7 @@ export function App({
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const sidebarSearchRef = useRef<HTMLInputElement | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
+  const centerDragDepthRef = useRef(0);
   const selectedChannelRef = useRef<string | null>(null);
   selectedChannelRef.current = selectedChannelId;
 
@@ -1135,7 +1139,67 @@ export function App({
     .filter(Boolean)
     .join(" ");
 
+  useEffect(() => {
+    const preventFileNav = (event: globalThis.DragEvent) => {
+      if (event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files")) {
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", preventFileNav);
+    window.addEventListener("drop", preventFileNav);
+    return () => {
+      window.removeEventListener("dragover", preventFileNav);
+      window.removeEventListener("drop", preventFileNav);
+    };
+  }, []);
+
   const hasOpenModal = workspaceModalOpen || studioOpen;
+
+  const hasDraggedFiles = (event: DragEvent<HTMLElement>) =>
+    Boolean(event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files"));
+
+  const handleCenterDragEnter = (event: DragEvent<HTMLElement>) => {
+    if (!client || hasOpenModal || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    centerDragDepthRef.current += 1;
+    setIsDraggingImage(true);
+  };
+
+  const handleCenterDragOver = (event: DragEvent<HTMLElement>) => {
+    if (!client || hasOpenModal || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+  };
+
+  const handleCenterDragLeave = (event: DragEvent<HTMLElement>) => {
+    if (!isDraggingImage) {
+      return;
+    }
+    event.preventDefault();
+    centerDragDepthRef.current = Math.max(0, centerDragDepthRef.current - 1);
+    if (centerDragDepthRef.current === 0) {
+      setIsDraggingImage(false);
+    }
+  };
+
+  const handleCenterDrop = (event: DragEvent<HTMLElement>) => {
+    if (!client || hasOpenModal || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    centerDragDepthRef.current = 0;
+    setIsDraggingImage(false);
+    const imageFiles = extractImageFilesFromDataTransfer(event.dataTransfer);
+    if (imageFiles.length > 0) {
+      setPendingDroppedImages(imageFiles);
+    }
+  };
 
   return (
     <div className={`app-shell ${hasOpenModal ? "app-shell--modal-open" : ""}`}>
@@ -1223,7 +1287,22 @@ export function App({
           />
         )}
 
-        <main className="center-pane">
+        <main
+          className="center-pane"
+          onDragEnter={handleCenterDragEnter}
+          onDragOver={handleCenterDragOver}
+          onDragLeave={handleCenterDragLeave}
+          onDrop={handleCenterDrop}
+        >
+          {isDraggingImage && (
+            <div className="center-drop-overlay" aria-hidden="true">
+              <div className="center-drop-card">
+                <ImagePlus size={28} />
+                <strong>Drop image(s) to attach</strong>
+                <span>PNG, JPG, WebP, or GIF · sharp up to 1920 px</span>
+              </div>
+            </div>
+          )}
           {banner && (
             <div className={`banner banner--${banner.tone}`} role="alert">
               <span>{banner.text}</span>
@@ -1290,6 +1369,9 @@ export function App({
             onStop={activeWorkingTask ? () => void handleStopActiveRun() : undefined}
             onUploadImage={client ? handleUploadImage : undefined}
             resolveAttachmentUrl={client ? (p) => client.attachmentUrl(p) : undefined}
+            disableGlobalPaste={hasOpenModal}
+            pendingImageFiles={pendingDroppedImages}
+            onConsumePendingImageFiles={() => setPendingDroppedImages([])}
             onSubmit={handleSubmitRequest}
           />
         </main>

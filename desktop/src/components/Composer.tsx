@@ -1,7 +1,9 @@
 import {
   type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type RefObject,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -26,7 +28,7 @@ import type {
   WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "../api/types";
-import { formatQuotedReplyPrompt } from "../utils/format";
+import { extractImageFilesFromDataTransfer, formatQuotedReplyPrompt } from "../utils/format";
 import { ModelPicker } from "./ModelPicker";
 import { useContainWheelScroll } from "../utils/scroll";
 
@@ -54,6 +56,9 @@ export interface ComposerProps {
   onStop?: () => void;
   onUploadImage?: (file: File) => Promise<UploadedImageResponse>;
   resolveAttachmentUrl?: (relPath: string) => string;
+  disableGlobalPaste?: boolean;
+  pendingImageFiles?: File[];
+  onConsumePendingImageFiles?: () => void;
   onSubmit: (
     requestText: string,
     modelOverride: string | null,
@@ -125,6 +130,9 @@ export function Composer({
   onStop,
   onUploadImage,
   resolveAttachmentUrl,
+  disableGlobalPaste = false,
+  pendingImageFiles,
+  onConsumePendingImageFiles,
   onSubmit,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -135,6 +143,8 @@ export function Composer({
   const [attachments, setAttachments] = useState<UploadedImageResponse[]>([]);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDraggingOver, setIsDraggingOver] = useState(false);
+  const dragDepthRef = useRef(0);
   const policyRef = useRef<HTMLDivElement | null>(null);
   const policyPopoverRef = useRef<HTMLDivElement | null>(null);
   const libraryRef = useRef<HTMLDivElement | null>(null);
@@ -308,52 +318,131 @@ export function Composer({
     }
   }, [quotedReply, textareaRef]);
 
-  const handleUploadFiles = async (files: File[]) => {
-    if (!onUploadImage || files.length === 0) {
-      return;
-    }
-    const remaining = Math.max(0, 4 - attachments.length);
-    const batch = files.filter((f) => f.type.startsWith("image/")).slice(0, remaining);
-    if (batch.length === 0) {
-      return;
-    }
-    setUploadingImage(true);
-    setUploadError(null);
-    try {
-      const uploaded: UploadedImageResponse[] = [];
-      for (const file of batch) {
-        const saved = await onUploadImage(file);
-        uploaded.push(saved);
+  const handleUploadFiles = useCallback(
+    async (files: File[]) => {
+      if (!onUploadImage || files.length === 0) {
+        return;
       }
-      setAttachments((prev) => [...prev, ...uploaded]);
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : "Failed to upload image.");
-    } finally {
-      setUploadingImage(false);
+      const imageExtRe = /\.(png|jpe?g|webp|gif)$/i;
+      const remaining = Math.max(0, 4 - attachments.length);
+      const batch = files
+        .filter((f) => (f.type && f.type.startsWith("image/")) || imageExtRe.test(f.name))
+        .slice(0, remaining);
+      if (batch.length === 0) {
+        return;
+      }
+      setUploadingImage(true);
+      setUploadError(null);
+      try {
+        const uploaded: UploadedImageResponse[] = [];
+        for (const file of batch) {
+          const saved = await onUploadImage(file);
+          uploaded.push(saved);
+        }
+        setAttachments((prev) => [...prev, ...uploaded]);
+      } catch (err) {
+        setUploadError(err instanceof Error ? err.message : "Failed to upload image.");
+      } finally {
+        setUploadingImage(false);
+      }
+    },
+    [onUploadImage, attachments.length],
+  );
+
+  useEffect(() => {
+    if (!pendingImageFiles || pendingImageFiles.length === 0) {
+      return;
     }
-  };
+    const batch = [...pendingImageFiles];
+    onConsumePendingImageFiles?.();
+    void handleUploadFiles(batch);
+    textareaRef?.current?.focus();
+  }, [pendingImageFiles, onConsumePendingImageFiles, handleUploadFiles, textareaRef]);
+
+  useEffect(() => {
+    if (disabled || !onUploadImage || disableGlobalPaste) {
+      return;
+    }
+    const onWindowPaste = (event: globalThis.ClipboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && target === textareaRef?.current) {
+        return;
+      }
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const imageFiles = extractImageFilesFromDataTransfer(event.clipboardData);
+      if (imageFiles.length > 0) {
+        event.preventDefault();
+        void handleUploadFiles(imageFiles);
+        textareaRef?.current?.focus();
+      }
+    };
+    window.addEventListener("paste", onWindowPaste);
+    return () => window.removeEventListener("paste", onWindowPaste);
+  }, [disabled, onUploadImage, disableGlobalPaste, handleUploadFiles, textareaRef]);
 
   const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     if (!onUploadImage || disabled) {
       return;
     }
-    const items = event.clipboardData?.items;
-    if (!items) {
-      return;
-    }
-    const imageFiles: File[] = [];
-    for (let i = 0; i < items.length; i += 1) {
-      const item = items[i];
-      if (item && item.type.startsWith("image/")) {
-        const file = item.getAsFile();
-        if (file) {
-          imageFiles.push(file);
-        }
-      }
-    }
+    const imageFiles = extractImageFilesFromDataTransfer(event.clipboardData);
     if (imageFiles.length > 0) {
       event.preventDefault();
       void handleUploadFiles(imageFiles);
+    }
+  };
+
+  const hasDraggedFiles = (event: DragEvent<HTMLDivElement>) =>
+    Boolean(event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes("Files"));
+
+  const handleCardDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onUploadImage || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingOver(true);
+  };
+
+  const handleCardDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onUploadImage || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+  };
+
+  const handleCardDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (!isDraggingOver) {
+      return;
+    }
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingOver(false);
+    }
+  };
+
+  const handleCardDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (disabled || !onUploadImage || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDraggingOver(false);
+    const imageFiles = extractImageFilesFromDataTransfer(event.dataTransfer);
+    if (imageFiles.length > 0) {
+      void handleUploadFiles(imageFiles);
+      textareaRef?.current?.focus();
     }
   };
 
@@ -412,7 +501,13 @@ export function Composer({
 
   return (
     <div className="composer-shell">
-      <div className="composer-card">
+      <div
+        className={`composer-card ${isDraggingOver ? "composer-card--dragging" : ""}`}
+        onDragEnter={handleCardDragEnter}
+        onDragOver={handleCardDragOver}
+        onDragLeave={handleCardDragLeave}
+        onDrop={handleCardDrop}
+      >
         <div className="composer-context-strip">
           <button
             type="button"

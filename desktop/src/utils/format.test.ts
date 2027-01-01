@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractImageFilesFromDataTransfer,
   extractMessageImages,
   extractToolInspectedImage,
   formatQuotedReplyPrompt,
@@ -91,5 +92,22 @@ describe("vision message image helpers", () => {
       "[Tool: view_image · OK] Inspected image out/frame-03s.png (1080x1920, image/png)\nImage attached";
     expect(extractToolInspectedImage(msg)).toBe("out/frame-03s.png");
     expect(extractToolInspectedImage("[Tool: read_file · OK] Read app.py")).toBeNull();
+  });
+
+  it("extracts deduplicated image files from DataTransfer files and items", () => {
+    const png = new File([new Uint8Array([1, 2, 3])], "screen.png", { type: "image/png" });
+    const extOnly = new File([new Uint8Array([4, 5])], "capture.WEBP", { type: "" });
+    const textFile = new File(["hello"], "notes.txt", { type: "text/plain" });
+
+    const dt = {
+      files: [png, extOnly, textFile],
+      items: [
+        { kind: "file", getAsFile: () => png },
+        { kind: "file", getAsFile: () => textFile },
+      ],
+    } as unknown as DataTransfer;
+
+    expect(extractImageFilesFromDataTransfer(dt)).toEqual([png, extOnly]);
+    expect(extractImageFilesFromDataTransfer(null)).toEqual([]);
   });
 });

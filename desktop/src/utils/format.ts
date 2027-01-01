@@ -354,6 +354,55 @@ export function extractToolInspectedImage(content: string): string | null {
   return match && match[1]?.trim() ? match[1].trim() : null;
 }
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i;
+
+function isImageFile(file: File): boolean {
+  if (file.type && file.type.startsWith("image/")) {
+    return true;
+  }
+  return IMAGE_EXT_RE.test(file.name);
+}
+
+/**
+ * Extract unique image File objects from a drag-and-drop or clipboard DataTransfer.
+ * Checks both `dt.files` and `dt.items` (needed for Windows Win+V / Ctrl+V screenshots).
+ */
+export function extractImageFilesFromDataTransfer(
+  dt: DataTransfer | null | undefined,
+): File[] {
+  if (!dt) {
+    return [];
+  }
+  const results: File[] = [];
+  const seen = new Set<string>();
+  const pushIfImage = (file: File | null | undefined) => {
+    if (!file || !isImageFile(file)) {
+      return;
+    }
+    const key = `${file.name}::${file.size}::${file.type}`;
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    results.push(file);
+  };
+
+  if (dt.files && dt.files.length > 0) {
+    for (let i = 0; i < dt.files.length; i += 1) {
+      pushIfImage(dt.files[i]);
+    }
+  }
+  if (dt.items && dt.items.length > 0) {
+    for (let i = 0; i < dt.items.length; i += 1) {
+      const item = dt.items[i];
+      if (item && item.kind === "file") {
+        pushIfImage(item.getAsFile());
+      }
+    }
+  }
+  return results;
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (
