@@ -180,6 +180,14 @@ export interface EventEnvelope {
   payload: Record<string, unknown>;
 }
 
+export interface LiveStreamState {
+  channel_id: string;
+  task_id: string;
+  agent_id: string;
+  model: string;
+  text: string;
+}
+
 export type WorkspaceTemplate = "coding" | "general";
 export type WorkspaceLayout = "hidden" | "root";
 

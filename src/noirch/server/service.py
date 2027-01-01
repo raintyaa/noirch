@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import sqlite3
+import time
 from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -236,6 +237,9 @@ class OrchestratorService:
         self._presubmitted_decisions: dict[str, ApprovalDecision] = {}
         self._subscribers: set[asyncio.Event] = set()
         self._agent_names = {agent.id: agent.name for agent in workspace.agents}
+        self._live_streams: dict[str, dict[str, str]] = {}
+        self._stream_version = 0
+        self._last_stream_notify: dict[str, float] = {}
 
     @property
     def workspace(self) -> WorkspaceConfig:
@@ -244,6 +248,61 @@ class OrchestratorService:
     @property
     def workspace_generation(self) -> int:
         return self._workspace_generation
+
+    @property
+    def stream_version(self) -> int:
+        return self._stream_version
+
+    def get_live_streams(self, channel_id: str | None = None) -> list[dict[str, str]]:
+        if channel_id is not None:
+            entry = self._live_streams.get(channel_id)
+            return [dict(entry)] if entry is not None else []
+        return [dict(entry) for entry in self._live_streams.values()]
+
+    def _on_stream_chunk(
+        self,
+        channel_id: str,
+        task_id: str,
+        agent_id: str,
+        model: str,
+        delta: str,
+    ) -> None:
+        if not delta:
+            return
+        entry = self._live_streams.get(channel_id)
+        is_first = (
+            entry is None or entry.get("task_id") != task_id or entry.get("agent_id") != agent_id
+        )
+        if entry is None or entry.get("task_id") != task_id or entry.get("agent_id") != agent_id:
+            self._live_streams[channel_id] = {
+                "channel_id": channel_id,
+                "task_id": task_id,
+                "agent_id": agent_id,
+                "model": model,
+                "text": delta,
+            }
+        else:
+            entry["text"] = entry["text"] + delta
+            entry["model"] = model
+        self._stream_version += 1
+        now = time.monotonic()
+        last = self._last_stream_notify.get(channel_id, 0.0)
+        if is_first or now - last >= 0.04:
+            self._last_stream_notify[channel_id] = now
+            self.notify_events()
+
+    def _clear_live_stream(self, channel_id: str) -> None:
+        removed_stream = self._live_streams.pop(channel_id, None)
+        _ = self._last_stream_notify.pop(channel_id, None)
+        if removed_stream is not None:
+            self._stream_version += 1
+            self.notify_events()
+
+    def _clear_all_live_streams(self) -> None:
+        if self._live_streams:
+            self._live_streams.clear()
+            self._last_stream_notify.clear()
+            self._stream_version += 1
 
     def _require_repo(self) -> StateRepository:
         if self._repo is None:
@@ -281,6 +340,7 @@ class OrchestratorService:
         self._approval_futures.clear()
         self._approval_channels.clear()
         self._presubmitted_decisions.clear()
+        self._clear_all_live_streams()
 
         if self._conn is not None:
             self._conn.close()
@@ -370,6 +430,8 @@ class OrchestratorService:
             adapter=self._adapter,
             approval_handler=self._await_approval,
             on_state_change=self.notify_events,
+            on_stream_chunk=self._on_stream_chunk,
+            on_stream_end=self._clear_live_stream,
         )
 
     async def _await_approval(self, approval: Approval, task: Task) -> ApprovalDecision:
@@ -414,6 +476,7 @@ class OrchestratorService:
             finally:
                 _ = self._runners.pop(channel_id, None)
                 _ = self._cancel_events.pop(channel_id, None)
+                self._clear_live_stream(channel_id)
                 self.notify_events()
 
         self._runners[channel_id] = asyncio.create_task(_run())
@@ -839,6 +902,7 @@ class OrchestratorService:
         deleted = repo.delete_channel(channel_id)
         if not deleted:
             raise KeyError(f"Channel '{channel_id}' not found.")
+        self._clear_live_stream(channel_id)
         self.notify_events()
 
     def resume_task(self, task_id: str) -> tuple[str, str]:
@@ -867,6 +931,7 @@ class OrchestratorService:
                     fut.set_result(ApprovalDecision(choice="cancel"))
 
         cancelled = repo.cancel_task_tree(root_task_id, now=datetime.now(UTC).isoformat())
+        self._clear_live_stream(task.channel_id)
         self.notify_events()
         return cancelled
 

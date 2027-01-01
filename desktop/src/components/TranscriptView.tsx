@@ -15,6 +15,7 @@ import type {
   ApprovalResponse,
   ChannelUsageResponse,
   EventEnvelope,
+  LiveStreamState,
   MessageResponse,
   RespondApprovalRequest,
   TaskResponse,
@@ -24,6 +25,7 @@ import {
   copyTextToClipboard,
   formatAgentNickname,
   formatRelativeTime,
+  sanitizeStreamingPreview,
   stripMarkdownPreview,
 } from "../utils/format";
 import { AgentAvatar } from "./AgentAvatar";
@@ -39,6 +41,7 @@ export interface TranscriptViewProps {
   approvals: ApprovalResponse[];
   events?: EventEnvelope[];
   channelUsage?: ChannelUsageResponse | null;
+  liveStream?: LiveStreamState | null;
   hasChannel: boolean;
   submitting?: boolean;
   onSelectAgent?: (agentId: string) => void;
@@ -227,6 +230,7 @@ export function TranscriptView({
   approvals,
   events = [],
   channelUsage = null,
+  liveStream = null,
   hasChannel,
   submitting = false,
   onSelectAgent,
@@ -277,6 +281,15 @@ export function TranscriptView({
     [workspace, tasks, approvals, events, submitting],
   );
 
+  const streamingPreview = useMemo(
+    () => (liveStream ? sanitizeStreamingPreview(liveStream.text) : ""),
+    [liveStream],
+  );
+  const isDraftingLegacyJson = Boolean(
+    liveStream && liveStream.text.trim().length > 0 && streamingPreview.length === 0,
+  );
+  const showLiveStream = Boolean(liveStream && streamingPreview.length > 0);
+
   const navigableMessages = useMemo(
     () =>
       messages.filter(
@@ -315,7 +328,23 @@ export function TranscriptView({
     if (node && typeof node.scrollIntoView === "function") {
       node.scrollIntoView({ behavior: "smooth", block: "end" });
     }
-  }, [messages.length, approvals.length, Boolean(activeActivity)]);
+  }, [messages.length, approvals.length, Boolean(activeActivity), showLiveStream]);
+
+  useEffect(() => {
+    if (!showLiveStream) {
+      return;
+    }
+    const container = scrollRef.current;
+    const node = endRef.current;
+    if (!container || !node || typeof node.scrollIntoView !== "function") {
+      return;
+    }
+    const distanceToBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    if (distanceToBottom <= 140) {
+      node.scrollIntoView({ behavior: "auto", block: "end" });
+    }
+  }, [showLiveStream, streamingPreview.length]);
 
   useEffect(() => {
     if (!showMinimap) {
@@ -409,7 +438,7 @@ export function TranscriptView({
     }
   };
 
-  if (!hasChannel && messages.length === 0 && approvals.length === 0 && !activeActivity) {
+  if (!hasChannel && messages.length === 0 && approvals.length === 0 && !activeActivity && !showLiveStream) {
     return (
       <div className="transcript-scroll transcript-scroll--empty">
         <div className="home-empty-state">
@@ -450,6 +479,11 @@ export function TranscriptView({
   let prevAgentId: string | null = null;
   const activeNick = activeActivity
     ? formatAgentNickname(activeActivity.model, activeActivity.roleName)
+    : null;
+  const streamAgent = liveStream ? agentMap.get(liveStream.agent_id) : undefined;
+  const streamRoleLabel = streamAgent?.name ?? liveStream?.agent_id ?? "Agent";
+  const streamNick = liveStream
+    ? formatAgentNickname(liveStream.model || streamAgent?.model || "", streamRoleLabel)
     : null;
 
   return (
@@ -533,7 +567,7 @@ export function TranscriptView({
             </div>
           )}
 
-          {messages.length === 0 && approvals.length === 0 && !activeActivity && (
+          {messages.length === 0 && approvals.length === 0 && !activeActivity && !showLiveStream && (
             <div className="home-empty-state home-empty-state--compact">
               <p className="home-subtitle">No messages recorded in this channel yet.</p>
             </div>
@@ -676,7 +710,48 @@ export function TranscriptView({
             </div>
           ))}
 
-          {activeActivity && activeNick && (
+          {showLiveStream && liveStream && streamNick ? (
+            <article
+              className="turn-agent turn-agent--streaming"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="turn-agent-gutter">
+                <AgentAvatar
+                  agentId={liveStream.agent_id}
+                  name={streamRoleLabel}
+                  model={liveStream.model || streamAgent?.model || ""}
+                  active
+                  size="md"
+                />
+              </div>
+              <div className="turn-agent-body">
+                <div className="turn-agent-header">
+                  <div className="turn-agent-identity">
+                    <span className="turn-agent-name">
+                      {streamNick.modelLabel ? (
+                        <>
+                          <span className="turn-agent-model-name">{streamNick.modelLabel}</span>{" "}
+                          <span className="turn-agent-role-tag">[{streamNick.roleTag}]</span>
+                        </>
+                      ) : (
+                        streamNick.roleTag
+                      )}
+                    </span>
+                    <span className="turn-agent-handle">@{liveStream.agent_id}</span>
+                    <span className="streaming-pill">
+                      <span className="streaming-pill-dot" aria-hidden="true" />
+                      Streaming…
+                    </span>
+                  </div>
+                </div>
+                <div className="turn-agent-content turn-agent-content--streaming">
+                  <MarkdownContent content={streamingPreview} />
+                  <span className="streaming-cursor" aria-hidden="true" />
+                </div>
+              </div>
+            </article>
+          ) : activeActivity && activeNick ? (
             <article className="turn-activity" role="status" aria-live="polite">
               <div className="turn-agent-gutter">
                 <AgentAvatar
@@ -707,14 +782,16 @@ export function TranscriptView({
                     <span />
                     <span />
                   </span>
-                  <span className="turn-activity-status">{activeActivity.statusText}</span>
+                  <span className="turn-activity-status">
+                    {isDraftingLegacyJson ? "Drafting response…" : activeActivity.statusText}
+                  </span>
                   {elapsedSeconds >= 1 && (
                     <span className="turn-activity-elapsed">· {elapsedSeconds}s</span>
                   )}
                 </div>
               </div>
             </article>
-          )}
+          ) : null}
 
           <div ref={endRef} />
         </div>

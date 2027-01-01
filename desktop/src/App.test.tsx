@@ -346,6 +346,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
   });
 
   const openScratchWorkspace = vi.fn().mockResolvedValue(WORKSPACE_SCRATCH);
+  const cancelTask = vi.fn().mockResolvedValue({ cancelled_task_ids: ["task-root"] });
   const client = {
     getHealth: vi.fn().mockResolvedValue({
       status: "ok",
@@ -384,7 +385,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
       task_id: "task-root",
       status: "running",
     }),
-    cancelTask: vi.fn().mockResolvedValue({ cancelled_task_ids: ["task-root"] }),
+    cancelTask,
     listPendingApprovals: vi.fn().mockResolvedValue(APPROVALS),
     respondApproval,
     listArtifacts,
@@ -394,6 +395,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
   return {
     client,
     createTask,
+    cancelTask,
     deleteChannel,
     respondApproval,
     readArtifact,
@@ -1161,5 +1163,57 @@ describe("App workbench (Warm Graphite Studio)", () => {
     const wheelDown = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
     innerList.dispatchEvent(wheelDown);
     expect(wheelDown.defaultPrevented).toBe(false);
+  });
+
+  it("replaces Send with Stop while a task is running without approval and cancels on click", async () => {
+    const { client, cancelTask } = buildFakeClient();
+    (client.listPendingApprovals as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    (client.listTasks as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { ...TASKS[0], status: "running" },
+    ]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    const stopBtn = await screen.findByRole("button", { name: "Stop running agent" });
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+
+    fireEvent.click(stopBtn);
+    await waitFor(() => {
+      expect(cancelTask).toHaveBeenCalledWith("task-root");
+    });
+  });
+
+  it("keeps Send button when a running task is waiting on a pending approval", async () => {
+    const { client } = buildFakeClient();
+    (client.listTasks as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { ...TASKS[0], status: "running" },
+    ]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: "Stop running agent" })).not.toBeInTheDocument();
   });
 });

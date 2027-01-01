@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from typing import cast
@@ -12,6 +13,7 @@ import httpx
 from noirch.adapters.base import (
     AdapterCapabilities,
     AdapterErrorKind,
+    StreamChunkCallback,
     TokenUsage,
     TurnError,
     TurnResult,
@@ -99,6 +101,31 @@ def _parse_choice_content(payload: object) -> tuple[str | None, TokenUsage | Non
     return content, _parse_usage(body)
 
 
+def _parse_stream_delta(payload: object) -> tuple[str | None, TokenUsage | None]:
+    if not isinstance(payload, dict):
+        return None, None
+    body = cast(dict[str, object], payload)
+    usage = _parse_usage(body)
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return None, usage
+    first = cast(object, choices[0])
+    if not isinstance(first, dict):
+        return None, usage
+    first_dict = cast(dict[str, object], first)
+    delta_obj = first_dict.get("delta")
+    if isinstance(delta_obj, dict):
+        content = cast(dict[str, object], delta_obj).get("content")
+        if isinstance(content, str) and content:
+            return content, usage
+    message = first_dict.get("message")
+    if isinstance(message, dict):
+        content = cast(dict[str, object], message).get("content")
+        if isinstance(content, str) and content:
+            return content, usage
+    return None, usage
+
+
 def _parse_model_ids(payload: object) -> set[str]:
     if not isinstance(payload, dict):
         raise RouterCatalogError("Invalid /models response: expected a JSON object.")
@@ -133,7 +160,7 @@ class RouterAPIAdapter:
         self._sleep_fn = sleep_fn
 
     def capabilities(self) -> AdapterCapabilities:
-        return AdapterCapabilities(streaming=False, supports_cancel=True)
+        return AdapterCapabilities(streaming=True, supports_cancel=True)
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -300,5 +327,220 @@ class RouterAPIAdapter:
                         return TurnResult.failure(
                             TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
                         )
+
+        return TurnResult.failure(last_error)
+
+    async def run_turn_streaming(
+        self,
+        packet: ContextPacket,
+        cancel_event: asyncio.Event,
+        *,
+        on_chunk: StreamChunkCallback,
+    ) -> TurnResult:
+        """Execute one chat completion turn using OpenAI-compatible SSE streaming.
+
+        Falls back cleanly when an upstream route rejects `stream_options` or returns
+        a non-SSE JSON body / HTTP 400 before any text chunk has been emitted.
+        """
+        url = f"{self._config.router_base_url}/chat/completions"
+        request_body: dict[str, object] = {
+            "model": packet.model,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+            "messages": [
+                {"role": "system", "content": packet.system_prompt},
+                {"role": "user", "content": packet.user_prompt},
+            ],
+        }
+        if packet.temperature is not None:
+            request_body["temperature"] = packet.temperature
+
+        max_attempts = 1 + len(self._retry_delays)
+        last_error = TurnError(
+            kind=AdapterErrorKind.PROVIDER_ERROR,
+            message="Router streaming turn failed before receiving a response.",
+        )
+
+        async def _execute_stream_once(
+            client: httpx.AsyncClient,
+            body: dict[str, object],
+        ) -> tuple[int, str, TurnResult | None, int]:
+            chunks: list[str] = []
+            usage: TokenUsage | None = None
+            async with client.stream("POST", url, headers=self._headers(), json=body) as response:
+                status = response.status_code
+                if status != 200:
+                    raw_err = (await response.aread()).decode("utf-8", errors="replace")
+                    return status, raw_err, None, 0
+
+                content_type = response.headers.get("content-type", "").lower()
+                if "application/json" in content_type and "text/event-stream" not in content_type:
+                    raw_json = await response.aread()
+                    try:
+                        payload: object = json.loads(raw_json.decode("utf-8", errors="replace"))
+                    except ValueError as exc:
+                        return (
+                            200,
+                            "",
+                            TurnResult.failure(
+                                TurnError(
+                                    kind=AdapterErrorKind.INVALID_OUTPUT,
+                                    message=(
+                                        "Router returned invalid JSON: "
+                                        f"{_safe_error_text(str(exc), self._config)}"
+                                    ),
+                                    status_code=200,
+                                    retryable=False,
+                                )
+                            ),
+                            0,
+                        )
+                    content, parsed_usage = _parse_choice_content(payload)
+                    if content is None:
+                        return (
+                            200,
+                            "",
+                            TurnResult.failure(
+                                TurnError(
+                                    kind=AdapterErrorKind.INVALID_OUTPUT,
+                                    message=(
+                                        "Router response missing non-empty "
+                                        "choices[0].message.content."
+                                    ),
+                                    status_code=200,
+                                    retryable=False,
+                                )
+                            ),
+                            0,
+                        )
+                    on_chunk(content)
+                    return 200, "", TurnResult.success(content, usage=parsed_usage), 1
+
+                async for raw_line in response.aiter_lines():
+                    line = raw_line.strip()
+                    if not line or line.startswith(":"):
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        obj: object = json.loads(data)
+                    except ValueError:
+                        continue
+                    delta, chunk_usage = _parse_stream_delta(obj)
+                    if chunk_usage is not None:
+                        usage = chunk_usage
+                    if delta:
+                        chunks.append(delta)
+                        on_chunk(delta)
+
+                full_text = "".join(chunks)
+                if not full_text.strip():
+                    return (
+                        200,
+                        "",
+                        TurnResult.failure(
+                            TurnError(
+                                kind=AdapterErrorKind.INVALID_OUTPUT,
+                                message=("Router stream ended without non-empty delta content."),
+                                status_code=200,
+                                retryable=False,
+                            )
+                        ),
+                        len(chunks),
+                    )
+                return 200, "", TurnResult.success(full_text, usage=usage), len(chunks)
+
+        dropped_stream_options = False
+        attempt = 0
+        async with self._client() as client:
+            while attempt < max_attempts:
+                if cancel_event.is_set():
+                    return TurnResult.failure(
+                        TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                    )
+
+                emitted_chunks = 0
+                try:
+                    cancelled, outcome = await _await_or_cancel(
+                        _execute_stream_once(client, request_body),
+                        cancel_event,
+                    )
+                except httpx.TimeoutException as exc:
+                    last_error = TurnError(
+                        kind=AdapterErrorKind.TIMEOUT,
+                        message=(
+                            f"Router request timed out: {_safe_error_text(str(exc), self._config)}"
+                        ),
+                        retryable=True,
+                    )
+                except httpx.HTTPError as exc:
+                    last_error = TurnError(
+                        kind=AdapterErrorKind.PROVIDER_ERROR,
+                        message=(f"Router HTTP error: {_safe_error_text(str(exc), self._config)}"),
+                        retryable=True,
+                    )
+                else:
+                    if cancelled or outcome is None:
+                        return TurnResult.failure(
+                            TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                        )
+                    status_code, raw_err, turn_result, emitted_chunks = outcome
+                    if status_code == 200 and turn_result is not None:
+                        return turn_result
+
+                    detail = _safe_error_text(raw_err, self._config)
+                    if status_code == 400 and emitted_chunks == 0:
+                        if not dropped_stream_options and "stream_options" in request_body:
+                            dropped_stream_options = True
+                            request_body = {
+                                k: v for k, v in request_body.items() if k != "stream_options"
+                            }
+                            continue
+                        fallback_res = await self.run_turn(packet, cancel_event)
+                        if fallback_res.ok and fallback_res.raw_text:
+                            on_chunk(fallback_res.raw_text)
+                        return fallback_res
+
+                    if status_code == 429:
+                        return TurnResult.failure(
+                            TurnError(
+                                kind=AdapterErrorKind.USAGE_LIMIT,
+                                message=f"Router usage limit (HTTP 429): {detail}",
+                                status_code=429,
+                                retryable=False,
+                            )
+                        )
+
+                    if status_code >= 500:
+                        last_error = TurnError(
+                            kind=AdapterErrorKind.PROVIDER_ERROR,
+                            message=f"Router server error (HTTP {status_code}): {detail}",
+                            status_code=status_code,
+                            retryable=True,
+                        )
+                    else:
+                        return TurnResult.failure(
+                            TurnError(
+                                kind=AdapterErrorKind.PROVIDER_ERROR,
+                                message=f"Router client error (HTTP {status_code}): {detail}",
+                                status_code=status_code,
+                                retryable=False,
+                            )
+                        )
+
+                if emitted_chunks > 0:
+                    return TurnResult.failure(last_error)
+
+                if attempt < len(self._retry_delays):
+                    delay = self._retry_delays[attempt]
+                    cancelled, _ = await _await_or_cancel(self._sleep_fn(delay), cancel_event)
+                    if cancelled:
+                        return TurnResult.failure(
+                            TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                        )
+                attempt += 1
 
         return TurnResult.failure(last_error)

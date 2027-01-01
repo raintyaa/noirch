@@ -272,3 +272,184 @@ async def test_temperature_omitted_by_default_and_sent_when_configured() -> None
     )
     await adapter.run_turn(warm_packet, asyncio.Event())
     assert seen_bodies[1]["temperature"] == 0.7
+
+
+class _ChunkedAsyncStream(httpx.AsyncByteStream):
+    def __init__(self, chunks: list[bytes], *, on_chunk_yield: asyncio.Event | None = None) -> None:
+        self._chunks = chunks
+        self._on_chunk_yield = on_chunk_yield
+
+    async def __aiter__(self):
+        for idx, chunk in enumerate(self._chunks):
+            yield chunk
+            if idx == 0 and self._on_chunk_yield is not None:
+                self._on_chunk_yield.set()
+            await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_run_turn_streaming_emits_chunks_and_usage() -> None:
+    seen_bodies: list[dict[str, object]] = []
+    emitted: list[str] = []
+
+    sse_lines = [
+        b'data: {"choices":[{"delta":{"content":"Halo "}}]}\n\n',
+        b": keepalive\n\n",
+        b'data: {"choices":[{"delta":{"content":"dunia!"}}]}\n\n',
+        (
+            b'data: {"choices":[],"usage":{"prompt_tokens":10,'
+            b'"completion_tokens":5,"total_tokens":15}}\n\n'
+        ),
+        b"data: [DONE]\n\n",
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_bodies.append(body)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_ChunkedAsyncStream(sse_lines),
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    assert adapter.capabilities().streaming is True
+    result = await adapter.run_turn_streaming(
+        _packet(),
+        asyncio.Event(),
+        on_chunk=emitted.append,
+    )
+
+    assert result.ok
+    assert result.raw_text == "Halo dunia!"
+    assert emitted == ["Halo ", "dunia!"]
+    assert result.usage is not None
+    assert result.usage.total_tokens == 15
+    assert seen_bodies[0]["stream"] is True
+    assert seen_bodies[0]["stream_options"] == {"include_usage": True}
+
+
+@pytest.mark.asyncio
+async def test_run_turn_streaming_retries_without_stream_options_on_400() -> None:
+    seen_bodies: list[dict[str, object]] = []
+    emitted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_bodies.append(body)
+        if "stream_options" in body:
+            return httpx.Response(400, text="stream_options unsupported")
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_ChunkedAsyncStream(
+                [b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n']
+            ),
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    result = await adapter.run_turn_streaming(
+        _packet(),
+        asyncio.Event(),
+        on_chunk=emitted.append,
+    )
+
+    assert result.ok
+    assert result.raw_text == "ok"
+    assert emitted == ["ok"]
+    assert len(seen_bodies) == 2
+    assert "stream_options" in seen_bodies[0]
+    assert "stream_options" not in seen_bodies[1]
+
+
+@pytest.mark.asyncio
+async def test_run_turn_streaming_falls_back_to_non_streaming_on_400() -> None:
+    seen_streams: list[object] = []
+    emitted: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        seen_streams.append(body["stream"])
+        if body["stream"] is True:
+            return httpx.Response(400, text="streaming disabled")
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": "fallback reply"}}],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6},
+            },
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    result = await adapter.run_turn_streaming(
+        _packet(),
+        asyncio.Event(),
+        on_chunk=emitted.append,
+    )
+
+    assert result.ok
+    assert result.raw_text == "fallback reply"
+    assert emitted == ["fallback reply"]
+    assert seen_streams == [True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_run_turn_streaming_cancels_immediately_mid_stream() -> None:
+    cancel = asyncio.Event()
+    emitted: list[str] = []
+
+    class _SlowCancellingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"First "}}]}\n\n'
+            await asyncio.sleep(5.0)
+            yield b'data: {"choices":[{"delta":{"content":"Never"}}]}\n\n'
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_SlowCancellingStream(),
+        )
+
+    def on_chunk(delta: str) -> None:
+        emitted.append(delta)
+        cancel.set()
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    result = await adapter.run_turn_streaming(_packet(), cancel, on_chunk=on_chunk)
+
+    assert not result.ok and result.error is not None
+    assert result.error.kind is AdapterErrorKind.CANCELLED
+    assert emitted == ["First "]
+
+
+@pytest.mark.asyncio
+async def test_run_turn_streaming_429_pauses_without_retry() -> None:
+    calls = 0
+    sleeps: list[float] = []
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(429, text="quota exceeded")
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    adapter = RouterAPIAdapter(
+        _config(),
+        transport=httpx.MockTransport(handler),
+        sleep_fn=fake_sleep,
+    )
+    result = await adapter.run_turn_streaming(
+        _packet(),
+        asyncio.Event(),
+        on_chunk=lambda _chunk: None,
+    )
+
+    assert not result.ok and result.error is not None
+    assert result.error.kind is AdapterErrorKind.USAGE_LIMIT
+    assert result.error.status_code == 429
+    assert result.error.retryable is False
+    assert calls == 1
+    assert sleeps == []

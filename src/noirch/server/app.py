@@ -440,11 +440,26 @@ def create_app(
         await websocket.accept()
         wakeup = service.subscribe_events()
         ws_gen = service.workspace_generation
+        stream_ver = service.stream_version
+        initial_streams = service.get_live_streams(channel_filter)
         try:
+            if initial_streams:
+                await websocket.send_json(
+                    {
+                        "seq": 0,
+                        "event_id": f"stream-{stream_ver}",
+                        "type": "stream_snapshot",
+                        "channel_id": channel_filter,
+                        "task_id": None,
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "payload": {"streams": initial_streams},
+                    }
+                )
             while True:
                 if service.workspace_generation != ws_gen:
                     ws_gen = service.workspace_generation
                     cursor = 0
+                    stream_ver = service.stream_version
                     await websocket.send_json(
                         {
                             "seq": 0,
@@ -468,6 +483,21 @@ def create_app(
                     seq_val = envelope.get("seq")
                     if isinstance(seq_val, int):
                         cursor = seq_val
+                if service.stream_version != stream_ver:
+                    stream_ver = service.stream_version
+                    await websocket.send_json(
+                        {
+                            "seq": 0,
+                            "event_id": f"stream-{stream_ver}",
+                            "type": "stream_snapshot",
+                            "channel_id": channel_filter,
+                            "task_id": None,
+                            "timestamp": datetime.now(UTC).isoformat(),
+                            "payload": {
+                                "streams": service.get_live_streams(channel_filter),
+                            },
+                        }
+                    )
                 wakeup.clear()
                 try:
                     await asyncio.wait_for(wakeup.wait(), timeout=0.5)

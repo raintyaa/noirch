@@ -239,6 +239,37 @@ export function stripMarkdownPreview(text: string, maxLen = 84): string {
   return `${compact.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
+const CONTROL_FENCE_MARKER = "```noirch-control";
+const PARTIAL_CONTROL_FENCE_RE = /\r?\n?`{1,3}(?:n(?:o(?:i(?:r(?:c(?:h(?:-(?:c(?:o(?:n(?:t(?:r(?:o(?:l)?)?)?)?)?)?)?)?)?)?)?)?)?)?$/i;
+
+/**
+ * Clean raw streaming output for live display in chat transcript.
+ * - Legacy pure-JSON outputs (`{...}` or ```` ```json ````) return `""` so raw
+ *   JSON braces never flash while streaming.
+ * - Trailing ```` ```noirch-control ```` blocks and partial fence prefixes at
+ *   the tail are stripped so only clean Markdown streams live.
+ */
+export function sanitizeStreamingPreview(raw: string): string {
+  const lead = raw.trimStart();
+  if (!lead) {
+    return "";
+  }
+  if (lead.startsWith("{") || /^```json\b/i.test(lead)) {
+    return "";
+  }
+
+  let cleaned = raw;
+  const lower = cleaned.toLowerCase();
+  const markerIdx = lower.indexOf(CONTROL_FENCE_MARKER);
+  if (markerIdx !== -1) {
+    cleaned = cleaned.slice(0, markerIdx);
+  } else {
+    cleaned = cleaned.replace(PARTIAL_CONTROL_FENCE_RE, "");
+  }
+
+  return cleaned.trimEnd();
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (

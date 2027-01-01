@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from noirch.domain.models import ContextPacket
+
+type StreamChunkCallback = Callable[[str], None]
 
 
 class AdapterErrorKind(StrEnum):
@@ -76,3 +79,16 @@ class WorkerAdapter(Protocol):
     async def list_models(self) -> set[str] | None: ...
 
     async def run_turn(self, packet: ContextPacket, cancel_event: asyncio.Event) -> TurnResult: ...
+
+
+@runtime_checkable
+class StreamingWorkerAdapter(WorkerAdapter, Protocol):
+    """Optional capability protocol for adapters that emit incremental text chunks."""
+
+    async def run_turn_streaming(
+        self,
+        packet: ContextPacket,
+        cancel_event: asyncio.Event,
+        *,
+        on_chunk: StreamChunkCallback,
+    ) -> TurnResult: ...

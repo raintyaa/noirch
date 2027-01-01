@@ -24,6 +24,7 @@ import type {
   GitStatusResponse,
   InitWorkspaceRequest,
   InspectWorkspaceResponse,
+  LiveStreamState,
   MessageResponse,
   ProjectFileContentResponse,
   ProjectFileEntry,
@@ -124,6 +125,8 @@ export function App({
   const [draftRules, setDraftRules] = useState<string[]>([]);
   const [draftSkills, setDraftSkills] = useState<string[]>([]);
   const [channelUsage, setChannelUsage] = useState<ChannelUsageResponse | null>(null);
+  const [liveStreams, setLiveStreams] = useState<Record<string, LiveStreamState>>({});
+  const [stoppingTask, setStoppingTask] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioInitialAgentId, setStudioInitialAgentId] = useState<string | null>(null);
   const [channelEvents, setChannelEvents] = useState<EventEnvelope[]>([]);
@@ -391,6 +394,8 @@ export function App({
       setDraftRules([]);
       setDraftSkills([]);
       setChannelUsage(null);
+      setLiveStreams({});
+      setStoppingTask(false);
       setRecentWorkspaces([]);
       return;
     }
@@ -412,6 +417,34 @@ export function App({
       token: connection.token,
       onStatusChange: setWsStatus,
       onEvent: (event) => {
+        if (event.type === "stream_snapshot") {
+          const rawStreams = Array.isArray(event.payload.streams)
+            ? event.payload.streams
+            : [];
+          const nextMap: Record<string, LiveStreamState> = {};
+          for (const item of rawStreams) {
+            if (!item || typeof item !== "object") {
+              continue;
+            }
+            const rec = item as Record<string, unknown>;
+            const chId = typeof rec.channel_id === "string" ? rec.channel_id : "";
+            const taskId = typeof rec.task_id === "string" ? rec.task_id : "";
+            const agentId = typeof rec.agent_id === "string" ? rec.agent_id : "";
+            const model = typeof rec.model === "string" ? rec.model : "";
+            const text = typeof rec.text === "string" ? rec.text : "";
+            if (chId && text) {
+              nextMap[chId] = {
+                channel_id: chId,
+                task_id: taskId,
+                agent_id: agentId,
+                model,
+                text,
+              };
+            }
+          }
+          setLiveStreams(nextMap);
+          return;
+        }
         if (event.type === "workspace_switched") {
           setSelectedChannelId(null);
           selectedChannelRef.current = null;
@@ -420,6 +453,7 @@ export function App({
           setTasks([]);
           setApprovals([]);
           setArtifacts([]);
+          setLiveStreams({});
           void refreshAll(client, null);
           void loadRecentWorkspaces(client);
           return;
@@ -526,6 +560,7 @@ export function App({
       setApprovals([]);
       setChannelEvents([]);
       setChannelUsage(null);
+      setLiveStreams({});
       setArtifacts([]);
       setCurrentFilesPath(".");
       setProjectFiles([]);
@@ -964,6 +999,60 @@ export function App({
     [channels, selectedChannelId],
   );
 
+  const activeWorkingTask = useMemo(() => {
+    const pendingTaskIds = new Set(approvals.map((a) => a.task_id));
+    return (
+      tasks.find(
+        (t) =>
+          (t.status === "running" || t.status === "queued") &&
+          !pendingTaskIds.has(t.id),
+      ) ?? null
+    );
+  }, [tasks, approvals]);
+
+  const activeLiveStream = useMemo(() => {
+    if (!selectedChannelId) {
+      return null;
+    }
+    const stream = liveStreams[selectedChannelId] ?? null;
+    if (!stream) {
+      return null;
+    }
+    if (activeWorkingTask && stream.task_id && stream.task_id !== activeWorkingTask.id) {
+      return null;
+    }
+    if (!activeWorkingTask && tasks.length > 0) {
+      return null;
+    }
+    return stream;
+  }, [selectedChannelId, liveStreams, activeWorkingTask, tasks.length]);
+
+  const handleStopActiveRun = useCallback(async () => {
+    if (!client || !activeWorkingTask) {
+      return;
+    }
+    const activeChannelId = selectedChannelRef.current;
+    setStoppingTask(true);
+    try {
+      await client.cancelTask(activeWorkingTask.id);
+      if (activeChannelId) {
+        setLiveStreams((prev) => {
+          const next = { ...prev };
+          delete next[activeChannelId];
+          return next;
+        });
+      }
+      await refreshAll(client);
+    } catch (err) {
+      setBanner({
+        tone: "error",
+        text: err instanceof Error ? err.message : "Failed to stop active agent.",
+      });
+    } finally {
+      setStoppingTask(false);
+    }
+  }, [client, activeWorkingTask, refreshAll]);
+
   const gridClass = [
     "workbench-grid",
     !sidebarOpen ? "workbench-grid--no-sidebar" : "",
@@ -1081,6 +1170,7 @@ export function App({
             approvals={approvals}
             events={channelEvents}
             channelUsage={channelUsage}
+            liveStream={activeLiveStream}
             hasChannel={Boolean(activeChannel)}
             submitting={submittingRequest}
             onSelectAgent={() => {
@@ -1105,6 +1195,8 @@ export function App({
             isFollowup={Boolean(activeChannel)}
             disabled={!client}
             submitting={submittingRequest}
+            isWorking={Boolean(activeWorkingTask) || submittingRequest}
+            stopping={stoppingTask}
             textareaRef={composerRef}
             onOpenWorkspaceModal={handleOpenWorkspaceModal}
             onOpenStudio={() => handleOpenStudio()}
@@ -1114,6 +1206,7 @@ export function App({
               setDraftSkills(skills);
             }}
             onSaveLibraryDefaults={handleSaveLibraryDefaults}
+            onStop={activeWorkingTask ? () => void handleStopActiveRun() : undefined}
             onSubmit={handleSubmitRequest}
           />
         </main>

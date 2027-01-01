@@ -12,7 +12,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
 
-from noirch.adapters.base import AdapterErrorKind, TurnError, WorkerAdapter
+from noirch.adapters.base import (
+    AdapterErrorKind,
+    StreamingWorkerAdapter,
+    TurnError,
+    WorkerAdapter,
+)
 from noirch.domain.guards import LimitCheckResult, check_limits
 from noirch.domain.models import (
     AgentAction,
@@ -182,6 +187,8 @@ class OrchestrationLoop:
         id_fn: Callable[[], str] = _new_id,
         on_progress: Callable[[str], None] | None = None,
         on_state_change: Callable[[], None] | None = None,
+        on_stream_chunk: Callable[[str, str, str, str, str], None] | None = None,
+        on_stream_end: Callable[[str], None] | None = None,
         tool_secrets: Sequence[str] = (),
     ) -> None:
         self._workspace = workspace
@@ -192,6 +199,8 @@ class OrchestrationLoop:
         self._id_fn = id_fn
         self._on_progress = on_progress
         self._on_state_change = on_state_change
+        self._on_stream_chunk = on_stream_chunk
+        self._on_stream_end = on_stream_end
         self._tool_secrets = tuple(tool_secrets)
         self._tool_executor = ToolExecutor(
             workspace.root_dir,
@@ -580,7 +589,30 @@ class OrchestrationLoop:
                 + (" (repair retry)" if attempt == 1 else "")
                 + "..."
             )
-            result = await self._adapter.run_turn(packet, cancel_event)
+            if (
+                self._on_stream_chunk is not None
+                and self._adapter.capabilities().streaming
+                and isinstance(self._adapter, StreamingWorkerAdapter)
+            ):
+                stream_cb = self._on_stream_chunk
+                end_cb = self._on_stream_end
+                try:
+                    result = await self._adapter.run_turn_streaming(
+                        packet,
+                        cancel_event,
+                        on_chunk=lambda delta: stream_cb(
+                            channel.id,
+                            task.id,
+                            agent.id,
+                            packet.model,
+                            delta,
+                        ),
+                    )
+                finally:
+                    if end_cb is not None:
+                        end_cb(channel.id)
+            else:
+                result = await self._adapter.run_turn(packet, cancel_event)
             if not result.ok or result.raw_text is None:
                 err = result.error or TurnError(
                     kind=AdapterErrorKind.PROVIDER_ERROR,

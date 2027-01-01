@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Send,
   Shield,
+  Square,
 } from "lucide-react";
 import type {
   AgentSummary,
@@ -33,12 +34,15 @@ export interface ComposerProps {
   isFollowup?: boolean;
   disabled: boolean;
   submitting: boolean;
+  isWorking?: boolean;
+  stopping?: boolean;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
   onOpenWorkspaceModal: () => void;
   onOpenStudio: () => void;
   onRefreshModels?: () => void;
   onChangeLibrarySelection?: (rules: string[], skills: string[]) => void;
   onSaveLibraryDefaults?: () => Promise<void>;
+  onStop?: () => void;
   onSubmit: (requestText: string, modelOverride: string | null) => Promise<void>;
 }
 
@@ -93,12 +97,15 @@ export function Composer({
   isFollowup = false,
   disabled,
   submitting,
+  isWorking = false,
+  stopping = false,
   textareaRef,
   onOpenWorkspaceModal,
   onOpenStudio,
   onRefreshModels,
   onChangeLibrarySelection,
   onSaveLibraryDefaults,
+  onStop,
   onSubmit,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -274,7 +281,7 @@ export function Composer({
 
   const handleSend = async () => {
     const cleaned = text.trim();
-    if (!cleaned || disabled || submitting) {
+    if (!cleaned || disabled || submitting || isWorking) {
       return;
     }
     try {
@@ -304,7 +311,9 @@ export function Composer({
     }
     if (!event.shiftKey && !event.altKey) {
       event.preventDefault();
-      void handleSend();
+      if (!isWorking) {
+        void handleSend();
+      }
     }
   };
 
@@ -374,12 +383,14 @@ export function Composer({
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
           placeholder={
-            isFollowup
-              ? "Reply in this thread · Enter to send, Shift/Ctrl+Enter for newline"
-              : "Start a new run · Enter to send, Shift/Ctrl+Enter for newline"
+            isWorking
+              ? "Agent is working · click Stop to cancel or draft your next message"
+              : isFollowup
+                ? "Reply in this thread · Enter to send, Shift/Ctrl+Enter for newline"
+                : "Start a new run · Enter to send, Shift/Ctrl+Enter for newline"
           }
           aria-label="Task request"
-          disabled={disabled || submitting}
+          disabled={disabled}
         />
 
         <div className="composer-utility-bar">
@@ -583,15 +594,29 @@ export function Composer({
               )}
             </div>
 
-            <button
-              type="button"
-              className="btn-send"
-              disabled={disabled || submitting || !text.trim()}
-              onClick={() => void handleSend()}
-            >
-              <Send size={13} aria-hidden="true" />
-              <span>{submitting ? "Sending…" : "Send"}</span>
-            </button>
+            {isWorking ? (
+              <button
+                type="button"
+                className="btn-stop"
+                disabled={stopping || !onStop}
+                onClick={onStop}
+                aria-label="Stop running agent"
+                title="Stop running agent"
+              >
+                <Square size={12} fill="currentColor" aria-hidden="true" />
+                <span>{stopping ? "Stopping…" : "Stop"}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn-send"
+                disabled={disabled || submitting || !text.trim()}
+                onClick={() => void handleSend()}
+              >
+                <Send size={13} aria-hidden="true" />
+                <span>{submitting ? "Sending…" : "Send"}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -254,3 +254,84 @@ def test_cancel_pending_task_via_api(tmp_path: Path) -> None:
         assert cancel_resp.status_code == 200
         assert root_task_id in cast(list[str], cancel_resp.json()["cancelled_task_ids"])
         _wait_for_task_status(client, channel_id, "cancelled")
+
+
+def test_ephemeral_stream_snapshot_updates_and_clears_via_ws(tmp_path: Path) -> None:
+    import asyncio
+
+    from noirch.adapters.base import StreamChunkCallback, TurnResult
+    from noirch.domain.models import ContextPacket
+    from noirch.server.service import OrchestratorService
+
+    class _ControlledStreamAdapter:
+        def __init__(self) -> None:
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        def capabilities(self):
+            from noirch.adapters.base import AdapterCapabilities
+
+            return AdapterCapabilities(streaming=True, supports_cancel=True)
+
+        async def list_models(self) -> set[str] | None:
+            return None
+
+        async def run_turn(
+            self,
+            packet: ContextPacket,
+            cancel_event: asyncio.Event,
+        ) -> TurnResult:
+            return await self.run_turn_streaming(packet, cancel_event, on_chunk=lambda _d: None)
+
+        async def run_turn_streaming(
+            self,
+            packet: ContextPacket,
+            cancel_event: asyncio.Event,
+            *,
+            on_chunk: StreamChunkCallback,
+        ) -> TurnResult:
+            on_chunk("Halo ")
+            self.started.set()
+            while not self.release.is_set():
+                if cancel_event.is_set():
+                    from noirch.adapters.base import AdapterErrorKind, TurnError
+
+                    return TurnResult.failure(
+                        TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
+                    )
+                await asyncio.sleep(0.01)
+            on_chunk("dunia!")
+            return TurnResult.success('Halo dunia!\n```noirch-control\n{"action":"final"}\n```')
+
+    async def _exercise() -> None:
+        ws = _make_workspace(tmp_path)
+        adapter = _ControlledStreamAdapter()
+        service = OrchestratorService(workspace=ws, adapter=adapter)
+        service.start()
+        try:
+            channel, _root = service.start_new_task("Test streaming")
+            await asyncio.wait_for(adapter.started.wait(), timeout=2.0)
+
+            streams = service.get_live_streams(channel.id)
+            assert len(streams) == 1
+            assert streams[0]["text"] == "Halo "
+            assert service.stream_version > 0
+
+            adapter.release.set()
+            deadline = time.monotonic() + 2.0
+            while service.get_live_streams(channel.id) and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            assert service.get_live_streams(channel.id) == []
+
+            # Also verify cancel_task immediately clears any active live stream.
+            adapter.started.clear()
+            adapter.release.clear()
+            ch2, root2 = service.start_new_task("Test cancel stream")
+            await asyncio.wait_for(adapter.started.wait(), timeout=2.0)
+            assert len(service.get_live_streams(ch2.id)) == 1
+            service.cancel_task(root2.id)
+            assert service.get_live_streams(ch2.id) == []
+        finally:
+            await service.close()
+
+    asyncio.run(_exercise())
