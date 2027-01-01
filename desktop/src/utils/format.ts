@@ -328,6 +328,32 @@ export function parseHumanQuotedMessage(
   return { quoteAuthor, quoteText, body };
 }
 
+const IMAGE_MARKER_LINE_RE = /^\[Image:\s*([^\]\r\n]+?)\]\s*$/;
+const TOOL_VIEW_IMAGE_RE = /^\[Tool:\s*view_image\s*·\s*OK\]\s*Inspected image\s+(.+?)\s+\(/;
+
+export function extractMessageImages(content: string): { text: string; images: string[] } {
+  const images: string[] = [];
+  const keptLines: string[] = [];
+  for (const line of content.split(/\r?\n/)) {
+    const match = IMAGE_MARKER_LINE_RE.exec(line);
+    if (match && match[1]?.trim()) {
+      images.push(match[1].trim());
+    } else {
+      keptLines.push(line);
+    }
+  }
+  return {
+    text: keptLines.join("\n").trim(),
+    images,
+  };
+}
+
+export function extractToolInspectedImage(content: string): string | null {
+  const firstLine = content.split(/\r?\n/)[0] ?? "";
+  const match = TOOL_VIEW_IMAGE_RE.exec(firstLine);
+  return match && match[1]?.trim() ? match[1].trim() : null;
+}
+
 export async function copyTextToClipboard(text: string): Promise<boolean> {
   try {
     if (

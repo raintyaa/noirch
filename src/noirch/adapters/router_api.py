@@ -126,6 +126,40 @@ def _parse_stream_delta(payload: object) -> tuple[str | None, TokenUsage | None]
     return None, usage
 
 
+def _build_chat_messages(
+    packet: ContextPacket,
+    *,
+    include_images: bool,
+    vision_fallback_note: bool = False,
+) -> list[dict[str, object]]:
+    if include_images and packet.images:
+        parts: list[dict[str, object]] = [{"type": "text", "text": packet.user_prompt}]
+        for img in packet.images:
+            parts.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": img.data_url, "detail": "high"},
+                }
+            )
+        return [
+            {"role": "system", "content": packet.system_prompt},
+            {"role": "user", "content": parts},
+        ]
+
+    user_text = packet.user_prompt
+    if vision_fallback_note and packet.images:
+        paths = ", ".join(img.path for img in packet.images)
+        user_text = (
+            f"{packet.user_prompt}\n\n"
+            f"[System] This model route rejected image attachments ({paths}). "
+            "Continue using text context only and mention that you could not view the pixels."
+        )
+    return [
+        {"role": "system", "content": packet.system_prompt},
+        {"role": "user", "content": user_text},
+    ]
+
+
 def _parse_model_ids(payload: object) -> set[str]:
     if not isinstance(payload, dict):
         raise RouterCatalogError("Invalid /models response: expected a JSON object.")
@@ -212,13 +246,11 @@ class RouterAPIAdapter:
     ) -> TurnResult:
         """Execute one chat completion turn with bounded retries and 429 pause policy."""
         url = f"{self._config.router_base_url}/chat/completions"
+        using_images = bool(packet.images)
         request_body: dict[str, object] = {
             "model": packet.model,
             "stream": False,
-            "messages": [
-                {"role": "system", "content": packet.system_prompt},
-                {"role": "user", "content": packet.user_prompt},
-            ],
+            "messages": _build_chat_messages(packet, include_images=using_images),
         }
         if packet.temperature is not None:
             request_body["temperature"] = packet.temperature
@@ -229,7 +261,8 @@ class RouterAPIAdapter:
         )
 
         async with self._client() as client:
-            for attempt in range(max_attempts):
+            attempt = 0
+            while attempt < max_attempts:
                 if cancel_event.is_set():
                     return TurnResult.failure(
                         TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
@@ -291,6 +324,18 @@ class RouterAPIAdapter:
                         return TurnResult.success(content, usage=usage)
 
                     detail = _safe_error_text(response.text, self._config)
+                    if using_images and response.status_code in (400, 422):
+                        using_images = False
+                        request_body = {
+                            **request_body,
+                            "messages": _build_chat_messages(
+                                packet,
+                                include_images=False,
+                                vision_fallback_note=True,
+                            ),
+                        }
+                        continue
+
                     if response.status_code == 429:
                         return TurnResult.failure(
                             TurnError(
@@ -327,6 +372,7 @@ class RouterAPIAdapter:
                         return TurnResult.failure(
                             TurnError(kind=AdapterErrorKind.CANCELLED, message="Turn cancelled.")
                         )
+                attempt += 1
 
         return TurnResult.failure(last_error)
 
@@ -343,14 +389,12 @@ class RouterAPIAdapter:
         a non-SSE JSON body / HTTP 400 before any text chunk has been emitted.
         """
         url = f"{self._config.router_base_url}/chat/completions"
+        using_images = bool(packet.images)
         request_body: dict[str, object] = {
             "model": packet.model,
             "stream": True,
             "stream_options": {"include_usage": True},
-            "messages": [
-                {"role": "system", "content": packet.system_prompt},
-                {"role": "user", "content": packet.user_prompt},
-            ],
+            "messages": _build_chat_messages(packet, include_images=using_images),
         }
         if packet.temperature is not None:
             request_body["temperature"] = packet.temperature
@@ -492,17 +536,33 @@ class RouterAPIAdapter:
                         return turn_result
 
                     detail = _safe_error_text(raw_err, self._config)
-                    if status_code == 400 and emitted_chunks == 0:
-                        if not dropped_stream_options and "stream_options" in request_body:
+                    if status_code in (400, 422) and emitted_chunks == 0:
+                        if (
+                            status_code == 400
+                            and not dropped_stream_options
+                            and "stream_options" in request_body
+                        ):
                             dropped_stream_options = True
                             request_body = {
                                 k: v for k, v in request_body.items() if k != "stream_options"
                             }
                             continue
-                        fallback_res = await self.run_turn(packet, cancel_event)
-                        if fallback_res.ok and fallback_res.raw_text:
-                            on_chunk(fallback_res.raw_text)
-                        return fallback_res
+                        if using_images:
+                            using_images = False
+                            request_body = {
+                                **request_body,
+                                "messages": _build_chat_messages(
+                                    packet,
+                                    include_images=False,
+                                    vision_fallback_note=True,
+                                ),
+                            }
+                            continue
+                        if status_code == 400:
+                            fallback_res = await self.run_turn(packet, cancel_event)
+                            if fallback_res.ok and fallback_res.raw_text:
+                                on_chunk(fallback_res.raw_text)
+                            return fallback_res
 
                     if status_code == 429:
                         return TurnResult.failure(

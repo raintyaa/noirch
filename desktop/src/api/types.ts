@@ -69,6 +69,17 @@ export interface CreateTaskRequest {
   channel_id?: string | null;
   active_rules?: string[] | null;
   active_skills?: string[] | null;
+  attachments?: string[] | null;
+}
+
+export interface UploadedImageResponse {
+  id: string;
+  path: string;
+  filename: string;
+  media_type: string;
+  width: number;
+  height: number;
+  size_bytes: number;
 }
 
 export interface DeleteChannelResponse {

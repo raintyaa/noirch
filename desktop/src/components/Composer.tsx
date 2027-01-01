@@ -1,4 +1,5 @@
 import {
+  type ClipboardEvent,
   type KeyboardEvent,
   type RefObject,
   useEffect,
@@ -10,6 +11,7 @@ import {
   BookOpen,
   ChevronDown,
   GitBranch,
+  ImagePlus,
   RefreshCw,
   Reply,
   Send,
@@ -20,6 +22,7 @@ import {
 import type {
   AgentSummary,
   QuotedReply,
+  UploadedImageResponse,
   WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "../api/types";
@@ -49,7 +52,13 @@ export interface ComposerProps {
   onSaveLibraryDefaults?: () => Promise<void>;
   onClearQuote?: () => void;
   onStop?: () => void;
-  onSubmit: (requestText: string, modelOverride: string | null) => Promise<void>;
+  onUploadImage?: (file: File) => Promise<UploadedImageResponse>;
+  resolveAttachmentUrl?: (relPath: string) => string;
+  onSubmit: (
+    requestText: string,
+    modelOverride: string | null,
+    attachments?: string[],
+  ) => Promise<void>;
 }
 
 function formatEstTok(tokens: number): string {
@@ -114,6 +123,8 @@ export function Composer({
   onSaveLibraryDefaults,
   onClearQuote,
   onStop,
+  onUploadImage,
+  resolveAttachmentUrl,
   onSubmit,
 }: ComposerProps) {
   const [text, setText] = useState("");
@@ -121,10 +132,14 @@ export function Composer({
   const [policyOpen, setPolicyOpen] = useState(false);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [libraryQuery, setLibraryQuery] = useState("");
+  const [attachments, setAttachments] = useState<UploadedImageResponse[]>([]);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const policyRef = useRef<HTMLDivElement | null>(null);
   const policyPopoverRef = useRef<HTMLDivElement | null>(null);
   const libraryRef = useRef<HTMLDivElement | null>(null);
   const libraryPopoverRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useContainWheelScroll(policyPopoverRef, policyOpen && Boolean(workspace));
   useContainWheelScroll(libraryPopoverRef, libraryOpen && Boolean(library));
@@ -293,22 +308,78 @@ export function Composer({
     }
   }, [quotedReply, textareaRef]);
 
+  const handleUploadFiles = async (files: File[]) => {
+    if (!onUploadImage || files.length === 0) {
+      return;
+    }
+    const remaining = Math.max(0, 4 - attachments.length);
+    const batch = files.filter((f) => f.type.startsWith("image/")).slice(0, remaining);
+    if (batch.length === 0) {
+      return;
+    }
+    setUploadingImage(true);
+    setUploadError(null);
+    try {
+      const uploaded: UploadedImageResponse[] = [];
+      for (const file of batch) {
+        const saved = await onUploadImage(file);
+        uploaded.push(saved);
+      }
+      setAttachments((prev) => [...prev, ...uploaded]);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Failed to upload image.");
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onUploadImage || disabled) {
+      return;
+    }
+    const items = event.clipboardData?.items;
+    if (!items) {
+      return;
+    }
+    const imageFiles: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item && item.type.startsWith("image/")) {
+        const file = item.getAsFile();
+        if (file) {
+          imageFiles.push(file);
+        }
+      }
+    }
+    if (imageFiles.length > 0) {
+      event.preventDefault();
+      void handleUploadFiles(imageFiles);
+    }
+  };
+
   const handleSend = async () => {
     const cleaned = text.trim();
-    if (!cleaned || disabled || submitting || isWorking) {
+    if ((!cleaned && attachments.length === 0) || disabled || submitting || isWorking || uploadingImage) {
       return;
     }
     const outbound = quotedReply
       ? formatQuotedReplyPrompt(cleaned, quotedReply, { routeToQuotedAgent: true })
       : cleaned;
+    const attachmentPaths = attachments.map((a) => a.path);
     try {
-      await onSubmit(outbound, modelOverride.trim() || null);
+      await onSubmit(
+        outbound,
+        modelOverride.trim() || null,
+        attachmentPaths.length > 0 ? attachmentPaths : undefined,
+      );
       setText("");
+      setAttachments([]);
+      setUploadError(null);
       if (quotedReply) {
         onClearQuote?.();
       }
     } catch {
-      // Preserve draft text; parent displays the error banner.
+      // Preserve draft text & attachments; parent displays the error banner.
     }
   };
 
@@ -417,6 +488,45 @@ export function Composer({
           </div>
         )}
 
+        {(attachments.length > 0 || uploadingImage || uploadError) && (
+          <div className="composer-attachments" aria-label="Attached images">
+            {attachments.map((att) => (
+              <div key={att.id} className="composer-attachment-chip">
+                {resolveAttachmentUrl && (
+                  <img
+                    src={resolveAttachmentUrl(att.path)}
+                    alt={att.filename}
+                    className="composer-attachment-thumb"
+                  />
+                )}
+                <div className="composer-attachment-meta">
+                  <span className="composer-attachment-name">{att.filename}</span>
+                  <span className="composer-attachment-dim">
+                    {att.width}×{att.height}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="quote-preview-close"
+                  aria-label={`Remove image ${att.filename}`}
+                  title="Remove image"
+                  onClick={() => setAttachments((prev) => prev.filter((item) => item.id !== att.id))}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
+            {uploadingImage && (
+              <span className="composer-attachment-status">Uploading image…</span>
+            )}
+            {uploadError && (
+              <span className="composer-attachment-error" role="alert">
+                {uploadError}
+              </span>
+            )}
+          </div>
+        )}
+
         <textarea
           ref={textareaRef}
           className="composer-textarea"
@@ -425,6 +535,7 @@ export function Composer({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           placeholder={
             isWorking
               ? "Agent is working · click Stop to cancel or draft your next message"
@@ -449,6 +560,33 @@ export function Composer({
               disabled={disabled || submitting}
               onChange={setModelOverride}
             />
+            {onUploadImage && (
+              <>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif"
+                  multiple
+                  hidden
+                  aria-label="Upload image file"
+                  onChange={(e) => {
+                    const files = e.target.files ? Array.from(e.target.files) : [];
+                    e.target.value = "";
+                    void handleUploadFiles(files);
+                  }}
+                />
+                <button
+                  type="button"
+                  className="icon-btn icon-btn--xs"
+                  aria-label="Attach image"
+                  title="Attach image (or paste screenshot with Ctrl+V)"
+                  disabled={disabled || submitting || uploadingImage || attachments.length >= 4}
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <ImagePlus size={13} aria-hidden="true" />
+                </button>
+              </>
+            )}
             {onRefreshModels && (
               <button
                 type="button"
@@ -653,7 +791,12 @@ export function Composer({
               <button
                 type="button"
                 className="btn-send"
-                disabled={disabled || submitting || !text.trim()}
+                disabled={
+                  disabled ||
+                  submitting ||
+                  uploadingImage ||
+                  (!text.trim() && attachments.length === 0)
+                }
                 onClick={() => void handleSend()}
               >
                 <Send size={13} aria-hidden="true" />

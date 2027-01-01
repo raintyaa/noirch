@@ -25,6 +25,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "git_status",
         "git_diff",
         "read_skill",
+        "view_image",
         "write_file",
         "edit_file",
         "delete_file",

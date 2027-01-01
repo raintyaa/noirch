@@ -215,6 +215,18 @@ class SkillSummary:
 
 
 @dataclass(frozen=True)
+class ImageAttachment:
+    """Bounded image reference attached to a context packet for vision-capable models."""
+
+    path: str
+    media_type: str
+    data_url: str
+    width: int = 0
+    height: int = 0
+    label: str = ""
+
+
+@dataclass(frozen=True)
 class ContextPacket:
     """Bounded prompt package handed to a worker adapter for one turn."""
 
@@ -227,3 +239,4 @@ class ContextPacket:
     char_count: int
     omitted_messages: int
     temperature: float | None = None
+    images: tuple[ImageAttachment, ...] = ()

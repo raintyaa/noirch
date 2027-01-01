@@ -9,6 +9,7 @@ from noirch.domain.models import (
     AuthorKind,
     Channel,
     ContextPacket,
+    ImageAttachment,
     Message,
     RuleDoc,
     SkillSummary,
@@ -66,6 +67,7 @@ _TOOL_HARNESS_INSTRUCTIONS = (
     "- git_status()\n"
     "- git_diff(path=null)\n"
     "- read_skill(name)  [read full intact SKILL.md for an available library skill]\n"
+    "- view_image(path)  [inspect a workspace image, screenshot, or rendered frame visually]\n"
     "- write_file(path, content)  [may require human approval]\n"
     "- edit_file(path, target, replacement, replace_all=false)  [may require human approval]\n"
     "- delete_file(path)  [may require human approval]\n"
@@ -161,6 +163,7 @@ def build_context_packet(
     active_rules: Sequence[RuleDoc] = (),
     active_skills: Sequence[RuleDoc] = (),
     available_skills: Sequence[SkillSummary] = (),
+    images: Sequence[ImageAttachment] = (),
 ) -> ContextPacket:
     """Assemble a bounded context packet keeping newest messages within budget."""
     system_prompt = _build_system_prompt(
@@ -187,6 +190,9 @@ def build_context_packet(
         header_parts.append(
             f"Repair required (previous output was invalid): {repair_feedback.strip()}"
         )
+    if images:
+        names = ", ".join(img.path for img in images)
+        header_parts.append(f"Attached images ({len(images)}): {names}")
     header = "\n".join(header_parts)
 
     min_user_floor = 8_000 if (active_rules or active_skills) else 0
@@ -247,4 +253,5 @@ def build_context_packet(
         char_count=char_count,
         omitted_messages=omitted_messages,
         temperature=agent.temperature,
+        images=tuple(images),
     )

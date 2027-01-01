@@ -47,6 +47,8 @@ from noirch.server.schemas import (
     TaskResponse,
     UpdateAgentRequest,
     UpdateWorkspaceSettingsRequest,
+    UploadedImageResponse,
+    UploadImageRequest,
     WorkspaceLibraryResponse,
     WorkspaceResponse,
 )
@@ -62,6 +64,7 @@ from noirch.tools import ToolExecutionError, ToolSecurityError
 from noirch.workspace.isolation import IsolationError
 from noirch.workspace.loader import WorkspaceConfig, WorkspaceLoadError
 from noirch.workspace.recent import RecentWorkspacesStore
+from noirch.workspace.vision import VisionError
 
 
 def create_app(
@@ -107,7 +110,15 @@ def create_app(
             )
         if request.method != "OPTIONS" and request.url.path.startswith("/api/"):
             auth_header = request.headers.get("authorization")
-            if not verify_bearer_token(auth_header, server_config.token):
+            if request.method == "GET" and request.url.path == "/api/attachments/file":
+                ok_auth = verify_ws_token(
+                    auth_header,
+                    request.query_params.get("token"),
+                    server_config.token,
+                )
+            else:
+                ok_auth = verify_bearer_token(auth_header, server_config.token)
+            if not ok_auth:
                 return JSONResponse(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     content={"detail": "Invalid or missing bearer token."},
@@ -325,11 +336,40 @@ def create_app(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @app.post("/api/attachments/images", response_model=UploadedImageResponse, status_code=201)
+    async def upload_image(body: UploadImageRequest) -> UploadedImageResponse:
+        try:
+            return service.upload_image(
+                filename=body.filename,
+                media_type=body.media_type,
+                data_base64=body.data_base64,
+            )
+        except VisionError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/attachments/file")
+    async def get_attachment_file(path: str = Query(min_length=1)) -> Response:
+        try:
+            raw, mime = service.read_attachment_image(path)
+        except (ToolSecurityError, ToolExecutionError, VisionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return Response(
+            content=raw,
+            media_type=mime,
+            headers={"Cache-Control": "private, max-age=3600"},
+        )
+
     @app.post("/api/tasks", response_model=CreateTaskResponse, status_code=201)
     async def create_task(body: CreateTaskRequest) -> CreateTaskResponse:
         cleaned = body.request.strip()
-        if not cleaned:
-            raise HTTPException(status_code=400, detail="Request text must not be empty.")
+        attachments = [p.strip() for p in (body.attachments or []) if p.strip()]
+        if not cleaned and not attachments:
+            raise HTTPException(
+                status_code=400,
+                detail="Request text or at least one image attachment is required.",
+            )
         try:
             channel, root_task = service.start_new_task(
                 cleaned,
@@ -337,7 +377,10 @@ def create_app(
                 channel_id=body.channel_id,
                 active_rules=body.active_rules,
                 active_skills=body.active_skills,
+                attachments=attachments or None,
             )
+        except (ToolSecurityError, ToolExecutionError, VisionError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:

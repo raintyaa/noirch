@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractMessageImages,
+  extractToolInspectedImage,
   formatQuotedReplyPrompt,
   parseHumanQuotedMessage,
   sanitizeStreamingPreview,
@@ -71,5 +73,23 @@ describe("quote reply formatting & parsing", () => {
 
   it("returns null for ordinary messages without quote marker", () => {
     expect(parseHumanQuotedMessage("Halo biasa saja")).toBeNull();
+  });
+});
+
+describe("vision message image helpers", () => {
+  it("extracts [Image: ...] lines and returns cleaned text", () => {
+    const raw =
+      "Cek tampilan frame ini\n\n[Image: .noirch/attachments/img-1.png]\n[Image: out/f2.png]";
+    expect(extractMessageImages(raw)).toEqual({
+      text: "Cek tampilan frame ini",
+      images: [".noirch/attachments/img-1.png", "out/f2.png"],
+    });
+  });
+
+  it("extracts inspected image path from view_image tool messages", () => {
+    const msg =
+      "[Tool: view_image · OK] Inspected image out/frame-03s.png (1080x1920, image/png)\nImage attached";
+    expect(extractToolInspectedImage(msg)).toBe("out/frame-03s.png");
+    expect(extractToolInspectedImage("[Tool: read_file · OK] Read app.py")).toBeNull();
   });
 });

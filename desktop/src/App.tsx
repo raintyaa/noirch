@@ -938,8 +938,38 @@ export function App({
     [client, workspace, refreshAll],
   );
 
+  const handleUploadImage = useCallback(
+    async (file: File) => {
+      if (!client) {
+        throw new Error("Connect to noirch serve before uploading images.");
+      }
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            resolve(reader.result);
+          } else {
+            reject(new Error("Failed to read image data."));
+          }
+        };
+        reader.onerror = () => reject(new Error("Failed to read image file."));
+        reader.readAsDataURL(file);
+      });
+      return client.uploadImage({
+        filename: file.name || "pasted-image.png",
+        media_type: file.type || "image/png",
+        data_base64: dataUrl,
+      });
+    },
+    [client],
+  );
+
   const handleSubmitRequest = useCallback(
-    async (requestText: string, modelOverride: string | null) => {
+    async (
+      requestText: string,
+      modelOverride: string | null,
+      attachments?: string[],
+    ) => {
       if (!client) {
         setBanner({ tone: "amber", text: "Connect to noirch serve before sending a request." });
         throw new Error("Not connected");
@@ -951,7 +981,12 @@ export function App({
           requestText,
           modelOverride,
           selectedChannelRef.current,
-          library ? { active_rules: draftRules, active_skills: draftSkills } : null,
+          library || attachments?.length
+            ? {
+                ...(library ? { active_rules: draftRules, active_skills: draftSkills } : {}),
+                ...(attachments?.length ? { attachments } : {}),
+              }
+            : null,
         );
         await refreshAll(client, created.channel_id);
       } catch (err) {
@@ -1224,6 +1259,7 @@ export function App({
             }}
             onQuoteSelection={handleQuoteSelection}
             onClearQuote={handleClearQuote}
+            resolveAttachmentUrl={client ? (p) => client.attachmentUrl(p) : undefined}
             onRespondApproval={handleRespondApproval}
           />
 
@@ -1252,6 +1288,8 @@ export function App({
             onSaveLibraryDefaults={handleSaveLibraryDefaults}
             onClearQuote={handleClearQuote}
             onStop={activeWorkingTask ? () => void handleStopActiveRun() : undefined}
+            onUploadImage={client ? handleUploadImage : undefined}
+            resolveAttachmentUrl={client ? (p) => client.attachmentUrl(p) : undefined}
             onSubmit={handleSubmitRequest}
           />
         </main>

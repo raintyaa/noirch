@@ -117,11 +117,28 @@ class UpdateWorkspaceSettingsRequest(BaseModel):
 
 
 class CreateTaskRequest(BaseModel):
-    request: str = Field(min_length=1)
+    request: str = Field(default="")
     model_override: str | None = None
     channel_id: str | None = None
     active_rules: list[str] | None = None
     active_skills: list[str] | None = None
+    attachments: list[str] | None = None
+
+
+class UploadImageRequest(BaseModel):
+    filename: str = Field(min_length=1)
+    media_type: str = Field(min_length=1)
+    data_base64: str = Field(min_length=1)
+
+
+class UploadedImageResponse(BaseModel):
+    id: str
+    path: str
+    filename: str
+    media_type: str
+    width: int
+    height: int
+    size_bytes: int
 
 
 class CreateTaskResponse(BaseModel):

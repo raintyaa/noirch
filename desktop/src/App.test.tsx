@@ -347,6 +347,19 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
 
   const openScratchWorkspace = vi.fn().mockResolvedValue(WORKSPACE_SCRATCH);
   const cancelTask = vi.fn().mockResolvedValue({ cancelled_task_ids: ["task-root"] });
+  const uploadImage = vi.fn().mockResolvedValue({
+    id: "img-abc123",
+    path: ".noirch/attachments/img-abc123.png",
+    filename: "frame.png",
+    media_type: "image/png",
+    width: 1080,
+    height: 1920,
+    size_bytes: 1234,
+  });
+  const attachmentUrl = vi.fn(
+    (relPath: string) =>
+      `http://127.0.0.1:8765/api/attachments/file?path=${encodeURIComponent(relPath)}&token=test-token`,
+  );
   const client = {
     getHealth: vi.fn().mockResolvedValue({
       status: "ok",
@@ -386,6 +399,8 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
       status: "running",
     }),
     cancelTask,
+    uploadImage,
+    attachmentUrl,
     listPendingApprovals: vi.fn().mockResolvedValue(APPROVALS),
     respondApproval,
     listArtifacts,
@@ -396,6 +411,7 @@ function buildFakeClient(workspaceOverride: WorkspaceResponse = WORKSPACE_GIT) {
     client,
     createTask,
     cancelTask,
+    uploadImage,
     deleteChannel,
     respondApproval,
     readArtifact,
@@ -1328,6 +1344,78 @@ describe("App workbench (Warm Graphite Studio)", () => {
       expect(respondApproval).toHaveBeenCalledWith("apr-1", {
         choice: "reject",
         feedback: expect.stringContaining("> [@critic]:\n>"),
+      });
+    });
+  });
+
+  it("uploads attached image from Composer, submits attachment path, and opens lightbox preview", async () => {
+    const { client, createTask, uploadImage } = buildFakeClient();
+    (client.getTranscript as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        ...MESSAGES[0],
+        content: "Cek layout frame\n\n[Image: .noirch/attachments/img-abc123.png]",
+      },
+      {
+        id: "msg-tool-img",
+        channel_id: "ch-alpha",
+        task_id: "task-root",
+        author_kind: "system",
+        author_id: "system",
+        author_label: "[System]",
+        content:
+          "[Tool: view_image · OK] Inspected image out/frame-03s.png (1080x1920, image/png)\nImage attached",
+        created_at: "2026-12-28T08:01:00Z",
+      },
+    ]);
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Cek layout frame")).toBeInTheDocument();
+    });
+
+    // Both human attachment thumbnail and view_image tool preview render and open lightbox.
+    const humanThumbBtn = screen.getByRole("button", {
+      name: "Preview .noirch/attachments/img-abc123.png",
+    });
+    expect(
+      screen.getByRole("button", { name: "Preview out/frame-03s.png" }),
+    ).toBeInTheDocument();
+    fireEvent.click(humanThumbBtn);
+    expect(screen.getByRole("dialog", { name: "Image preview" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
+    expect(screen.queryByRole("dialog", { name: "Image preview" })).not.toBeInTheDocument();
+
+    // Upload image via hidden file input and send with empty text.
+    const fileInput = screen.getByLabelText("Upload image file") as HTMLInputElement;
+    const file = new File([new Uint8Array([137, 80, 78, 71])], "frame.png", {
+      type: "image/png",
+    });
+    fireEvent.change(fileInput, { target: { files: [file] } });
+
+    await waitFor(() => {
+      expect(uploadImage).toHaveBeenCalledTimes(1);
+      expect(screen.getByLabelText("Attached images")).toBeInTheDocument();
+    });
+    expect(screen.getByText("frame.png")).toBeInTheDocument();
+    expect(screen.getByText("1080×1920")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(createTask).toHaveBeenCalledWith("", null, "ch-alpha", {
+        active_rules: ["builtin:natural-team", "builtin:token-saver"],
+        active_skills: [],
+        attachments: [".noirch/attachments/img-abc123.png"],
       });
     });
   });

@@ -29,6 +29,7 @@ import type {
   TaskResponse,
   UpdateAgentRequest,
   UpdateWorkspaceSettingsRequest,
+  UploadedImageResponse,
   WorkspaceLibraryResponse,
   WorkspaceResponse,
 } from "./types";
@@ -219,11 +220,27 @@ export class NoirchClient {
     return this.request<TaskResponse[]>("GET", `/api/tasks${query}`);
   }
 
+  uploadImage(payload: {
+    filename: string;
+    media_type: string;
+    data_base64: string;
+  }): Promise<UploadedImageResponse> {
+    return this.request<UploadedImageResponse>("POST", "/api/attachments/images", payload);
+  }
+
+  attachmentUrl(relPath: string): string {
+    return `${this.baseUrl}/api/attachments/file?path=${encodeURIComponent(relPath)}&token=${encodeURIComponent(this.token)}`;
+  }
+
   createTask(
     request: string,
     modelOverride?: string | null,
     channelId?: string | null,
-    librarySelection?: { active_rules?: string[]; active_skills?: string[] } | null,
+    librarySelection?: {
+      active_rules?: string[];
+      active_skills?: string[];
+      attachments?: string[];
+    } | null,
   ): Promise<CreateTaskResponse> {
     const cleanedOverride = modelOverride?.trim();
     const cleanedChannel = channelId?.trim();
@@ -233,6 +250,7 @@ export class NoirchClient {
       channel_id?: string;
       active_rules?: string[];
       active_skills?: string[];
+      attachments?: string[];
     } = { request };
     if (cleanedOverride) {
       payload.model_override = cleanedOverride;
@@ -245,6 +263,9 @@ export class NoirchClient {
     }
     if (librarySelection?.active_skills !== undefined) {
       payload.active_skills = librarySelection.active_skills;
+    }
+    if (librarySelection?.attachments && librarySelection.attachments.length > 0) {
+      payload.attachments = librarySelection.attachments;
     }
     return this.request<CreateTaskResponse>("POST", "/api/tasks", payload);
   }

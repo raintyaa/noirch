@@ -21,6 +21,7 @@ TOOL_CATEGORIES: dict[str, ToolCategory] = {
     "git_status": ToolCategory.READ_ONLY,
     "git_diff": ToolCategory.READ_ONLY,
     "read_skill": ToolCategory.READ_ONLY,
+    "view_image": ToolCategory.READ_ONLY,
     "write_file": ToolCategory.FILE_WRITE,
     "edit_file": ToolCategory.FILE_WRITE,
     "delete_file": ToolCategory.FILE_WRITE,

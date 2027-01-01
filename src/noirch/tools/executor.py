@@ -26,6 +26,7 @@ from noirch.tools.filesystem import (
 from noirch.tools.sandbox import ToolExecutionError, ToolSecurityError
 from noirch.tools.shell import run_git_diff, run_git_status, run_shell_command
 from noirch.workspace.library import LibraryError, read_library_skill_full
+from noirch.workspace.vision import VisionError, load_image_for_vision
 
 
 @dataclass(frozen=True)
@@ -208,6 +209,16 @@ class ToolExecutor:
                     summary=f"Loaded skill '{skill_name}' ({len(content):,} chars)",
                     output=content[:60_000],
                 )
+            if call.tool == "view_image":
+                img = load_image_for_vision(self._root, _get_str(args, "path"))
+                return ToolExecResult(
+                    ok=True,
+                    tool="view_image",
+                    summary=(
+                        f"Inspected image {img.path} ({img.width}x{img.height}, {img.media_type})"
+                    ),
+                    output=f"Image attached for visual inspection: {img.path}",
+                )
             if call.tool == "write_file":
                 return execute_write_file(
                     self._root,
@@ -238,7 +249,7 @@ class ToolExecutor:
                     secrets=self._secrets,
                     cancel_event=cancel_event,
                 )
-        except (ToolSecurityError, ToolExecutionError, LibraryError) as exc:
+        except (ToolSecurityError, ToolExecutionError, LibraryError, VisionError) as exc:
             return ToolExecResult(
                 ok=False,
                 tool=call.tool,

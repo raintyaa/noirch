@@ -27,6 +27,8 @@ from noirch.domain.models import (
     ArtifactProposal,
     AuthorKind,
     Channel,
+    ImageAttachment,
+    Message,
     Task,
     TaskStatus,
     ToolPermissionMode,
@@ -38,10 +40,23 @@ from noirch.domain.policy import evaluate_approval_gate, evaluate_tool_permissio
 from noirch.domain.routing import route_agent_action, route_human_message
 from noirch.runtime.recovery import reconcile_on_startup
 from noirch.store.repository import StateRepository
-from noirch.tools import ToolExecResult, ToolExecutionError, ToolExecutor, ToolSecurityError
+from noirch.tools import (
+    ToolExecResult,
+    ToolExecutionError,
+    ToolExecutor,
+    ToolSecurityError,
+    resolve_workspace_path,
+    to_posix_rel,
+)
 from noirch.workspace.isolation import IsolationError, write_approved_artifacts
 from noirch.workspace.library import resolve_active_library_docs
 from noirch.workspace.loader import WorkspaceConfig
+from noirch.workspace.vision import (
+    MAX_IMAGES_PER_TURN,
+    VisionError,
+    extract_image_paths_from_message,
+    load_image_for_vision,
+)
 
 type ApprovalChoice = Literal["approve", "reject", "extend", "finalize_draft", "cancel"]
 
@@ -276,6 +291,53 @@ class OrchestrationLoop:
             now=now,
         )
 
+    def _append_attachment_markers(
+        self,
+        text: str,
+        attachments: Sequence[str] | None,
+    ) -> str:
+        if not attachments:
+            return text
+        lines: list[str] = []
+        seen: set[str] = set()
+        for raw_path in attachments:
+            cleaned = raw_path.strip()
+            if not cleaned:
+                continue
+            resolved = resolve_workspace_path(
+                self._workspace.root_dir,
+                cleaned,
+                allow_root=False,
+                forbid_state_db=True,
+            )
+            if not resolved.exists() or not resolved.is_file():
+                raise VisionError(f"Attached image not found: '{cleaned}'.")
+            posix_path = to_posix_rel(self._workspace.root_dir, resolved)
+            if posix_path in seen:
+                continue
+            seen.add(posix_path)
+            lines.append(f"[Image: {posix_path}]")
+        if not lines:
+            return text
+        base = text.strip() or "Please inspect the attached image(s)."
+        return f"{base}\n\n" + "\n".join(lines)
+
+    def _collect_active_images(self, messages: list[Message]) -> list[ImageAttachment]:
+        ordered_paths: list[str] = []
+        for msg in messages:
+            for path in extract_image_paths_from_message(msg.content):
+                if path in ordered_paths:
+                    ordered_paths.remove(path)
+                ordered_paths.append(path)
+        active_paths = ordered_paths[-MAX_IMAGES_PER_TURN:]
+        images: list[ImageAttachment] = []
+        for rel_path in active_paths:
+            try:
+                images.append(load_image_for_vision(self._workspace.root_dir, rel_path))
+            except (ToolSecurityError, ToolExecutionError, VisionError, OSError):
+                continue
+        return images
+
     def create_request(
         self,
         request_text: str,
@@ -284,13 +346,15 @@ class OrchestrationLoop:
         model_override: str | None = None,
         active_rules: Sequence[str] | None = None,
         active_skills: Sequence[str] | None = None,
+        attachments: Sequence[str] | None = None,
     ) -> tuple[Channel, Task]:
         """Reconcile interrupted state and create a channel + root task."""
         now = self._now_fn()
         reconcile_on_startup(self._repo, now=now)
 
+        prepared_text = self._append_attachment_markers(request_text, attachments)
         route = route_human_message(
-            request_text,
+            prepared_text,
             valid_agent_ids=self._workspace.agent_ids(),
             lead_agent_id=self._workspace.lead_agent_id,
         )
@@ -338,13 +402,15 @@ class OrchestrationLoop:
         model_override: str | None = None,
         active_rules: Sequence[str] | None = None,
         active_skills: Sequence[str] | None = None,
+        attachments: Sequence[str] | None = None,
     ) -> tuple[Channel, Task]:
         """Append a follow-up root task and human message inside an existing channel."""
         now = self._now_fn()
         reconcile_on_startup(self._repo, now=now)
 
+        prepared_text = self._append_attachment_markers(request_text, attachments)
         route = route_human_message(
-            request_text,
+            prepared_text,
             valid_agent_ids=self._workspace.agent_ids(),
             lead_agent_id=self._workspace.lead_agent_id,
         )
@@ -547,6 +613,7 @@ class OrchestrationLoop:
 
         teammates = list(self._workspace.agents)
         messages = self._repo.list_messages(channel.id)
+        active_images = self._collect_active_images(messages)
         valid_ids = self._workspace.agent_ids()
         sel_rules, sel_skills = self._resolve_channel_library_selection(channel.id)
         active_rule_docs, active_skill_docs, available_skills = resolve_active_library_docs(
@@ -569,6 +636,7 @@ class OrchestrationLoop:
                 active_rules=active_rule_docs,
                 active_skills=active_skill_docs,
                 available_skills=available_skills,
+                images=active_images,
             )
             self._repo.append_event(
                 channel_id=channel.id,

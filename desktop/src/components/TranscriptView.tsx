@@ -9,6 +9,7 @@ import {
   FileCode2,
   Reply,
   Wrench,
+  X,
   XCircle,
 } from "lucide-react";
 import type {
@@ -25,6 +26,8 @@ import type {
 } from "../api/types";
 import {
   copyTextToClipboard,
+  extractMessageImages,
+  extractToolInspectedImage,
   formatAgentNickname,
   formatRelativeTime,
   parseHumanQuotedMessage,
@@ -53,6 +56,7 @@ export interface TranscriptViewProps {
   onOpenUsage?: () => void;
   onQuoteSelection?: (quote: QuotedReply) => void;
   onClearQuote?: () => void;
+  resolveAttachmentUrl?: (relPath: string) => string;
   onRespondApproval: (approvalId: string, payload: RespondApprovalRequest) => Promise<void>;
 }
 
@@ -92,6 +96,8 @@ function describeToolActivity(tool: string, args: unknown): string {
       const skillName = typeof argsObj.name === "string" ? argsObj.name : "";
       return skillName ? `Loading skill ${skillName}…` : "Loading skill…";
     }
+    case "view_image":
+      return shortPath ? `Inspecting image ${shortPath}…` : "Inspecting image…";
     default:
       return tool ? `Running ${tool}…` : "Running tool…";
   }
@@ -184,12 +190,23 @@ function computeActiveActivity(
   };
 }
 
-function ToolMessageCard({ msg }: { msg: MessageResponse }) {
+function ToolMessageCard({
+  msg,
+  resolveAttachmentUrl,
+  onOpenImage,
+}: {
+  msg: MessageResponse;
+  resolveAttachmentUrl?: (relPath: string) => string;
+  onOpenImage?: (url: string, label: string) => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const lines = msg.content.split(/\r?\n/);
   const headerLine = lines[0] ?? msg.content;
   const cleanHeader = headerLine.replace(/^\[Tool:\s*/, "").replace(/\]$/, "");
   const body = lines.slice(1).join("\n").trim();
+  const inspectedImage = extractToolInspectedImage(msg.content);
+  const inspectedUrl =
+    inspectedImage && resolveAttachmentUrl ? resolveAttachmentUrl(inspectedImage) : null;
   const isError =
     headerLine.includes("· ERROR") ||
     headerLine.includes("· DENIED") ||
@@ -219,6 +236,18 @@ function ToolMessageCard({ msg }: { msg: MessageResponse }) {
           {body && (expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
         </span>
       </button>
+      {inspectedUrl && inspectedImage && (
+        <div className="tool-image-preview">
+          <button
+            type="button"
+            className="msg-image-btn"
+            aria-label={`Preview ${inspectedImage}`}
+            onClick={() => onOpenImage?.(inspectedUrl, inspectedImage)}
+          >
+            <img src={inspectedUrl} alt={inspectedImage} className="tool-image-thumb" />
+          </button>
+        </div>
+      )}
       {expanded && body && (
         body.startsWith("--- ") ? (
           <DiffViewer diff={body} />
@@ -246,6 +275,7 @@ export function TranscriptView({
   onOpenUsage,
   onQuoteSelection,
   onClearQuote,
+  resolveAttachmentUrl,
   onRespondApproval,
 }: TranscriptViewProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -260,6 +290,7 @@ export function TranscriptView({
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [hoveredNavId, setHoveredNavId] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [lightboxImage, setLightboxImage] = useState<{ url: string; label: string } | null>(null);
   const [selectionAnchor, setSelectionAnchor] = useState<{
     authorId: string;
     authorLabel: string;
@@ -478,6 +509,19 @@ export function TranscriptView({
     return () => container.removeEventListener("scroll", clearOnScroll);
   }, [hasChannel, messages.length, approvals.length]);
 
+  useEffect(() => {
+    if (!lightboxImage) {
+      return;
+    }
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setLightboxImage(null);
+      }
+    };
+    window.addEventListener("keydown", handleEsc);
+    return () => window.removeEventListener("keydown", handleEsc);
+  }, [lightboxImage]);
+
   if (!hasChannel && messages.length === 0 && approvals.length === 0 && !activeActivity && !showLiveStream) {
     return (
       <div className="transcript-scroll transcript-scroll--empty">
@@ -669,7 +713,11 @@ export function TranscriptView({
             if (isToolMsg) {
               return (
                 <div key={msg.id} className="turn-tool-slot">
-                  <ToolMessageCard msg={msg} />
+                  <ToolMessageCard
+                    msg={msg}
+                    resolveAttachmentUrl={resolveAttachmentUrl}
+                    onOpenImage={(url, label) => setLightboxImage({ url, label })}
+                  />
                 </div>
               );
             }
@@ -677,7 +725,10 @@ export function TranscriptView({
             if (msg.author_kind === "human") {
               prevAgentId = null;
               const highlighted = highlightedMsgId === msg.id;
-              const parsedQuote = parseHumanQuotedMessage(msg.content);
+              const { text: textWithoutImages, images: attachedImages } = extractMessageImages(
+                msg.content,
+              );
+              const parsedQuote = parseHumanQuotedMessage(textWithoutImages);
               return (
                 <article
                   key={msg.id}
@@ -686,6 +737,24 @@ export function TranscriptView({
                   className={`turn-human ${highlighted ? "turn-jump-highlight" : ""}`}
                 >
                   <div className="turn-human-bubble">
+                    {attachedImages.length > 0 && resolveAttachmentUrl && (
+                      <div className="msg-image-grid">
+                        {attachedImages.map((imgPath) => {
+                          const url = resolveAttachmentUrl(imgPath);
+                          return (
+                            <button
+                              key={imgPath}
+                              type="button"
+                              className="msg-image-btn"
+                              aria-label={`Preview ${imgPath}`}
+                              onClick={() => setLightboxImage({ url, label: imgPath })}
+                            >
+                              <img src={url} alt={imgPath} className="msg-image-thumb" />
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     {parsedQuote ? (
                       <>
                         <div className="turn-human-quote">
@@ -700,9 +769,9 @@ export function TranscriptView({
                           <div className="turn-human-content">{parsedQuote.body}</div>
                         )}
                       </>
-                    ) : (
-                      <div className="turn-human-content">{msg.content}</div>
-                    )}
+                    ) : textWithoutImages ? (
+                      <div className="turn-human-content">{textWithoutImages}</div>
+                    ) : null}
                     <div className="turn-human-meta">
                       <span>You</span>
                       <time className="msg-time" dateTime={msg.created_at}>
@@ -938,6 +1007,35 @@ export function TranscriptView({
             <Reply size={12} aria-hidden="true" />
             <span>Reply</span>
           </button>
+        </div>
+      )}
+
+      {lightboxImage && (
+        <div
+          className="image-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="image-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <div className="image-lightbox-head">
+              <span className="image-lightbox-title">{lightboxImage.label}</span>
+              <button
+                type="button"
+                className="icon-btn icon-btn--xs"
+                aria-label="Close image preview"
+                onClick={() => setLightboxImage(null)}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+            <img
+              src={lightboxImage.url}
+              alt={lightboxImage.label}
+              className="image-lightbox-img"
+            />
+          </div>
         </div>
       )}
 

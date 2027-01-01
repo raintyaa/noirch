@@ -50,6 +50,7 @@ from noirch.server.schemas import (
     SyncLibraryResponse,
     TaskResponse,
     ToolPermissionsSchema,
+    UploadedImageResponse,
     WorkspaceLibraryResponse,
     WorkspaceResponse,
 )
@@ -96,8 +97,15 @@ from noirch.workspace.manager import (
 )
 from noirch.workspace.presets import list_role_presets as get_builtin_role_presets
 from noirch.workspace.recent import RecentWorkspacesStore
+from noirch.workspace.vision import (
+    cleanup_channel_attachments,
+    extract_image_paths_from_message,
+    read_workspace_image_bytes,
+    save_uploaded_image,
+)
 
 _LEADING_MENTION_RE = re.compile(r"^@[A-Za-z0-9_-]+\s+")
+_IMAGE_MARKER_LINE_RE = re.compile(r"(?m)^\[Image:\s*[^\]\r\n]+\]\s*$")
 
 
 def clean_display_path(path: Path | str) -> str:
@@ -150,9 +158,10 @@ def derive_channel_title(messages: list[Message]) -> str | None:
     if not messages:
         return None
     primary = next((m for m in messages if m.author_kind is AuthorKind.HUMAN), messages[0])
-    collapsed = " ".join(primary.content.split())
+    without_images = _IMAGE_MARKER_LINE_RE.sub("", primary.content)
+    collapsed = " ".join(without_images.split())
     if not collapsed:
-        return None
+        return "Image attachment" if extract_image_paths_from_message(primary.content) else None
     stripped = _LEADING_MENTION_RE.sub("", collapsed).strip()
     candidate = stripped if stripped else collapsed
     if len(candidate) > 64:
@@ -843,6 +852,32 @@ class OrchestratorService:
             for ev in repo.list_events(channel_id, after_seq=0)
         ]
 
+    def upload_image(
+        self,
+        *,
+        filename: str,
+        media_type: str,
+        data_base64: str,
+    ) -> UploadedImageResponse:
+        saved = save_uploaded_image(
+            self._workspace.root_dir,
+            filename=filename,
+            media_type=media_type,
+            data_base64=data_base64,
+        )
+        return UploadedImageResponse(
+            id=saved.id,
+            path=saved.path,
+            filename=saved.filename,
+            media_type=saved.media_type,
+            width=saved.width,
+            height=saved.height,
+            size_bytes=saved.size_bytes,
+        )
+
+    def read_attachment_image(self, rel_path: str) -> tuple[bytes, str]:
+        return read_workspace_image_bytes(self._workspace.root_dir, rel_path)
+
     def start_new_task(
         self,
         request_text: str,
@@ -851,6 +886,7 @@ class OrchestratorService:
         channel_id: str | None = None,
         active_rules: list[str] | None = None,
         active_skills: list[str] | None = None,
+        attachments: list[str] | None = None,
     ) -> tuple[Channel, Task]:
         orch = self._build_loop()
         cleaned_channel_id = channel_id.strip() if channel_id and channel_id.strip() else None
@@ -864,6 +900,7 @@ class OrchestratorService:
                 model_override=model_override,
                 active_rules=active_rules,
                 active_skills=active_skills,
+                attachments=attachments,
             )
             self._spawn_runner(channel.id, root_task.id)
             return channel, root_task
@@ -872,6 +909,7 @@ class OrchestratorService:
             model_override=model_override,
             active_rules=active_rules,
             active_skills=active_skills,
+            attachments=attachments,
         )
         self._spawn_runner(channel.id, root_task.id)
         return channel, root_task
@@ -899,9 +937,14 @@ class OrchestratorService:
             _ = self._runners.pop(channel_id, None)
         _ = self._cancel_events.pop(channel_id, None)
 
+        image_paths: list[str] = []
+        for msg in repo.list_messages(channel_id):
+            image_paths.extend(extract_image_paths_from_message(msg.content))
+
         deleted = repo.delete_channel(channel_id)
         if not deleted:
             raise KeyError(f"Channel '{channel_id}' not found.")
+        cleanup_channel_attachments(self._workspace.root_dir, image_paths)
         self._clear_live_stream(channel_id)
         self.notify_events()
 

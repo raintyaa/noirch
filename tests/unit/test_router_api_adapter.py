@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from typing import cast
 
 import httpx
 import pytest
@@ -453,3 +454,120 @@ async def test_run_turn_streaming_429_pauses_without_retry() -> None:
     assert result.error.retryable is False
     assert calls == 1
     assert sleeps == []
+
+
+@pytest.mark.asyncio
+async def test_run_turn_sends_multimodal_images_and_falls_back_on_400() -> None:
+    from noirch.domain.models import ImageAttachment
+
+    img_packet = ContextPacket(
+        channel_id="ch-1",
+        task_id="task-1",
+        agent_id="strategist",
+        model="ag/claude-sonnet-5-5",
+        system_prompt="Inspect UI.",
+        user_prompt="Check text overlap.",
+        char_count=30,
+        omitted_messages=0,
+        images=(
+            ImageAttachment(
+                path="out/frame-01.png",
+                media_type="image/png",
+                data_url="data:image/png;base64,iVBORw0KGgo=",
+                width=1080,
+                height=1920,
+            ),
+        ),
+    )
+
+    seen_bodies: list[dict[str, object]] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Looks clean."}}]},
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(ok_handler))
+    res = await adapter.run_turn(img_packet, asyncio.Event())
+    assert res.ok
+    msgs = cast(list[dict[str, object]], seen_bodies[0]["messages"])
+    user_content = cast(list[dict[str, object]], msgs[1]["content"])
+    assert user_content[0]["type"] == "text"
+    assert user_content[1] == {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,iVBORw0KGgo=", "detail": "high"},
+    }
+
+    # Now verify HTTP 400 fallback for non-vision routes.
+    fb_bodies: list[dict[str, object]] = []
+
+    def fallback_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        fb_bodies.append(body)
+        if len(fb_bodies) == 1:
+            return httpx.Response(400, text="image_url not supported by model")
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": "Text fallback reply."}}]},
+        )
+
+    fb_adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(fallback_handler))
+    fb_res = await fb_adapter.run_turn(img_packet, asyncio.Event())
+    assert fb_res.ok and fb_res.raw_text == "Text fallback reply."
+    assert len(fb_bodies) == 2
+    fb_msgs = cast(list[dict[str, object]], fb_bodies[1]["messages"])
+    fb_user_content = fb_msgs[1]["content"]
+    assert isinstance(fb_user_content, str)
+    assert "rejected image attachments" in fb_user_content
+
+
+@pytest.mark.asyncio
+async def test_run_turn_streaming_sends_images_and_falls_back_on_400() -> None:
+    from noirch.domain.models import ImageAttachment
+
+    img_packet = ContextPacket(
+        channel_id="ch-1",
+        task_id="task-1",
+        agent_id="strategist",
+        model="ag/gemini-4-neon-high",
+        system_prompt="Inspect UI.",
+        user_prompt="Check alignment.",
+        char_count=30,
+        omitted_messages=0,
+        images=(
+            ImageAttachment(
+                path="out/frame-02.png",
+                media_type="image/png",
+                data_url="data:image/png;base64,iVBORw0KGgo=",
+                width=1080,
+                height=1920,
+            ),
+        ),
+    )
+
+    calls: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        calls.append(body)
+        if len(calls) <= 2:
+            return httpx.Response(400, text="multimodal not supported")
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_ChunkedAsyncStream(
+                [b'data: {"choices":[{"delta":{"content":"Fallback stream"}}]}\n\ndata: [DONE]\n\n']
+            ),
+        )
+
+    emitted: list[str] = []
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    res = await adapter.run_turn_streaming(img_packet, asyncio.Event(), on_chunk=emitted.append)
+    assert res.ok and res.raw_text == "Fallback stream"
+    assert emitted == ["Fallback stream"]
+    call0_msgs = cast(list[dict[str, object]], calls[0]["messages"])
+    call2_msgs = cast(list[dict[str, object]], calls[2]["messages"])
+    assert isinstance(call0_msgs[1]["content"], list)
+    assert isinstance(call2_msgs[1]["content"], str)
