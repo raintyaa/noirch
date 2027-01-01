@@ -413,7 +413,7 @@ export function StudioModal({
           </div>
         </div>
 
-        <div className="inspector-tabs" role="tablist">
+        <div className="inspector-tabs inspector-tabs--three" role="tablist">
           <button
             type="button"
             role="tab"

@@ -1,8 +1,24 @@
 import { type RefObject, useEffect } from "react";
 
+function findNearestScrollable(target: EventTarget | null, boundary: HTMLElement): HTMLElement {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    const canOverflow = node.scrollHeight - node.clientHeight > 1;
+    if (canOverflow) {
+      const overflowY = window.getComputedStyle(node).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay" || overflowY === "") {
+        return node;
+      }
+    }
+    node = node.parentElement;
+  }
+  return boundary;
+}
+
 /**
  * Attaches a non-passive native wheel listener so preventDefault() is honored
  * by Chromium/WebView2 (React JSX onWheel listeners are passive by default).
+ * Respects nested scrollable containers (such as Rules & Skills lists inside modals).
  */
 export function useContainWheelScroll(
   ref: RefObject<HTMLElement | null>,
@@ -16,13 +32,14 @@ export function useContainWheelScroll(
 
     const handleWheel = (event: WheelEvent) => {
       event.stopPropagation();
-      const maxScroll = el.scrollHeight - el.clientHeight;
+      const scrollTarget = findNearestScrollable(event.target, el);
+      const maxScroll = scrollTarget.scrollHeight - scrollTarget.clientHeight;
       if (maxScroll <= 1) {
         event.preventDefault();
         return;
       }
-      const atTop = event.deltaY < 0 && el.scrollTop <= 0;
-      const atBottom = event.deltaY > 0 && el.scrollTop >= maxScroll - 1;
+      const atTop = event.deltaY < 0 && scrollTarget.scrollTop <= 0;
+      const atBottom = event.deltaY > 0 && scrollTarget.scrollTop >= maxScroll - 1;
       if (atTop || atBottom) {
         event.preventDefault();
       }

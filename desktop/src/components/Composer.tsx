@@ -66,7 +66,7 @@ function detectTargetAgent(
 
 function policySummary(workspace: WorkspaceResponse | null): string {
   if (!workspace?.tools || !workspace.tools.enabled) {
-    return "Supervised · Tools off";
+    return "Tools off";
   }
   const { file_write, shell_exec } = workspace.tools;
   const asks: string[] = [];
@@ -77,9 +77,9 @@ function policySummary(workspace: WorkspaceResponse | null): string {
     asks.push("shell");
   }
   if (asks.length === 0) {
-    return "Supervised · Auto tools";
+    return "Auto tools";
   }
-  return `Supervised · Ask ${asks.join("/")}`;
+  return `Ask ${asks.join("/")}`;
 }
 
 export function Composer({
@@ -286,7 +286,10 @@ export function Composer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) {
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || (!event.shiftKey && !event.altKey)) {
       event.preventDefault();
       void handleSend();
     }
@@ -359,8 +362,8 @@ export function Composer({
           onKeyDown={handleKeyDown}
           placeholder={
             isFollowup
-              ? "Reply in this thread, @ to mention agent, Ctrl+Enter to send"
-              : "Start a new run, @ to mention agent, Ctrl+Enter to send"
+              ? "Reply in this thread · Enter to send, Shift+Enter for newline"
+              : "Start a new run · Enter to send, Shift+Enter for newline"
           }
           aria-label="Task request"
           disabled={disabled || submitting}

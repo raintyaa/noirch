@@ -1101,4 +1101,55 @@ describe("App workbench (Warm Graphite Studio)", () => {
       );
     });
   });
+
+  it("sends prompt on Enter (not Shift+Enter) and allows nested touchpad scroll in Studio Rules & Skills", async () => {
+    const { client, createTask } = buildFakeClient();
+
+    render(
+      <App
+        initialConnection={{
+          baseUrl: "http://127.0.0.1:8765",
+          token: "test-token",
+          source: "env",
+        }}
+        clientFactory={() => client}
+        disableWebSocket
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("demo-workspace").length).toBeGreaterThan(0);
+    });
+
+    const textarea = screen.getByLabelText("Task request");
+    fireEvent.change(textarea, { target: { value: "Hello line 1" } });
+    fireEvent.keyDown(textarea, { key: "Enter", shiftKey: true });
+    expect(createTask).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(createTask).toHaveBeenCalledTimes(1);
+    });
+
+    // Open Studio -> Rules & Skills tab and verify nested list wheel events are NOT blocked.
+    fireEvent.click(screen.getByRole("button", { name: "Open Agent Studio" }));
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Rules & Skills" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Rules & Skills" }));
+
+    const modalPanel = document.querySelector(".studio-modal") as HTMLElement;
+    const innerList = document.querySelector(".studio-library-scroll") as HTMLElement;
+    expect(modalPanel).toBeTruthy();
+    expect(innerList).toBeTruthy();
+    Object.defineProperty(modalPanel, "scrollHeight", { value: 500, configurable: true });
+    Object.defineProperty(modalPanel, "clientHeight", { value: 500, configurable: true });
+    Object.defineProperty(innerList, "scrollHeight", { value: 600, configurable: true });
+    Object.defineProperty(innerList, "clientHeight", { value: 240, configurable: true });
+    Object.defineProperty(innerList, "scrollTop", { value: 0, configurable: true });
+
+    const wheelDown = new WheelEvent("wheel", { deltaY: 100, bubbles: true, cancelable: true });
+    innerList.dispatchEvent(wheelDown);
+    expect(wheelDown.defaultPrevented).toBe(false);
+  });
 });
