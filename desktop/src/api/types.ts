@@ -24,6 +24,7 @@ export interface AgentSummary {
   name: string;
   role: string;
   model: string;
+  temperature?: number | null;
 }
 
 export type ToolPermissionMode = "auto" | "ask" | "deny";
@@ -218,6 +219,7 @@ export interface AgentDetailResponse {
   model: string;
   prompt_file: string;
   system_prompt: string;
+  temperature?: number | null;
 }
 
 export interface RolePresetResponse {
@@ -235,6 +237,7 @@ export interface CreateAgentRequest {
   role: string;
   model: string;
   system_prompt: string;
+  temperature?: number | null;
 }
 
 export interface UpdateAgentRequest {
@@ -242,6 +245,7 @@ export interface UpdateAgentRequest {
   role?: string | null;
   model?: string | null;
   system_prompt?: string | null;
+  temperature?: number | null;
 }
 
 export interface UpdateWorkspaceSettingsRequest {

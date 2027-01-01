@@ -33,6 +33,7 @@ class AgentDetail:
     model: str
     prompt_file: str
     system_prompt: str
+    temperature: float | None = None
 
 
 def _load_raw_workspace_yaml(workspace_dir: Path | str) -> tuple[Path, Path, dict[str, object]]:
@@ -119,6 +120,11 @@ def get_agent_detail(workspace_dir: Path | str, agent_id: str) -> AgentDetail:
     except (OSError, UnicodeDecodeError) as exc:
         raise WorkspaceLoadError(f"Failed reading prompt file '{prompt_file}': {exc}") from exc
 
+    raw_temp = match.get("temperature")
+    parsed_temp: float | None = None
+    if isinstance(raw_temp, (int, float)) and not isinstance(raw_temp, bool):
+        parsed_temp = float(raw_temp)
+
     return AgentDetail(
         id=str(match["id"]),
         name=str(match["name"]),
@@ -126,6 +132,7 @@ def get_agent_detail(workspace_dir: Path | str, agent_id: str) -> AgentDetail:
         model=str(match["model"]),
         prompt_file=prompt_file,
         system_prompt=system_prompt,
+        temperature=parsed_temp,
     )
 
 
@@ -166,6 +173,7 @@ def save_agent(
     role: str,
     model: str,
     system_prompt: str,
+    temperature: float | None = None,
     is_new: bool = False,
 ) -> WorkspaceConfig:
     """Create or update a workspace agent and its confined Markdown prompt file."""
@@ -200,6 +208,9 @@ def save_agent(
     )
     _atomic_write_text(prompt_path, system_prompt)
 
+    if temperature is not None and not (0.0 <= temperature <= 2.0):
+        raise WorkspaceLoadError("Agent temperature must be between 0.0 and 2.0.")
+
     entry: dict[str, object] = {
         "id": clean_id,
         "name": clean_name,
@@ -207,6 +218,8 @@ def save_agent(
         "prompt_file": prompt_rel,
         "model": clean_model,
     }
+    if temperature is not None:
+        entry["temperature"] = temperature
     if existing_idx is None:
         agents.append(entry)
     else:
@@ -224,9 +237,12 @@ def update_agent_partial(
     role: str | None = None,
     model: str | None = None,
     system_prompt: str | None = None,
+    temperature: float | None = None,
+    update_temperature: bool = False,
 ) -> WorkspaceConfig:
     """Update one or more fields of an existing agent while preserving omitted fields."""
     detail = get_agent_detail(workspace_dir, agent_id)
+    next_temp = temperature if update_temperature else detail.temperature
     return save_agent(
         workspace_dir,
         agent_id=detail.id,
@@ -234,6 +250,7 @@ def update_agent_partial(
         role=role if role is not None else detail.role,
         model=model if model is not None else detail.model,
         system_prompt=system_prompt if system_prompt is not None else detail.system_prompt,
+        temperature=next_temp,
         is_new=False,
     )
 

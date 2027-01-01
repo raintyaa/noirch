@@ -229,8 +229,8 @@ def init_workspace(
         "limits": {
             "max_turns_per_task": 12,
             "max_hops_per_request": 8,
-            "packet_char_budget": 60_000,
-            "turn_timeout_seconds": 120,
+            "packet_char_budget": 180_000,
+            "turn_timeout_seconds": 240,
         },
         "active_rules": ["builtin:natural-team", "builtin:token-saver"],
         "active_skills": [],

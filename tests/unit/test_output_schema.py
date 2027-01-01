@@ -147,3 +147,47 @@ def test_reject_unsafe_artifact_names(bad_name: str) -> None:
     )
     with pytest.raises(AgentOutputError, match="Artifact name"):
         parse_agent_output(raw, sender_id="strategist", valid_agent_ids=VALID_AGENTS)
+
+
+def test_parse_markdown_with_trailing_noirch_control_block() -> None:
+    raw = (
+        "## Konsep Terbaik\n\n"
+        'Pakai gaya "editorial gelap" dengan contoh kode:\n\n'
+        "```python\nprint('hello')\n```\n\n"
+        "```noirch-control\n"
+        '{"action": "final", "target": null, "artifacts": '
+        '[{"name": "script.md", "content": "# Script\\nLine 1"}]}\n'
+        "```\n"
+    )
+    output = parse_agent_output(raw, sender_id="strategist", valid_agent_ids=VALID_AGENTS)
+    assert output.action is AgentAction.FINAL
+    assert "## Konsep Terbaik" in output.reply
+    assert 'Pakai gaya "editorial gelap"' in output.reply
+    assert "```python" in output.reply
+    assert "noirch-control" not in output.reply
+    assert len(output.artifacts) == 1
+    assert output.artifacts[0].name == "script.md"
+
+
+def test_parse_markdown_control_block_ask_human_and_tool_calls() -> None:
+    ask_raw = (
+        "Dua opsi kuat: **A** vs **B**. Mau pilih mana?\n\n"
+        "```noirch-control\n"
+        '{"action": "ask_human", "target": null, "artifacts": []}\n'
+        "```"
+    )
+    ask_out = parse_agent_output(ask_raw, sender_id="strategist", valid_agent_ids=VALID_AGENTS)
+    assert ask_out.action is AgentAction.ASK_HUMAN
+    assert "Mau pilih mana?" in ask_out.reply
+
+    tool_raw = (
+        "Cek dulu `hello.py`.\n\n"
+        "```noirch-control\n"
+        '{"action": "tool", "target": null, "artifacts": [], '
+        '"tool_calls": [{"tool": "read_file", "args": {"path": "hello.py"}}]}\n'
+        "```"
+    )
+    tool_out = parse_agent_output(tool_raw, sender_id="strategist", valid_agent_ids=VALID_AGENTS)
+    assert tool_out.action is AgentAction.TOOL
+    assert len(tool_out.tool_calls) == 1
+    assert tool_out.tool_calls[0].tool == "read_file"

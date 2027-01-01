@@ -101,6 +101,7 @@ class _AgentYaml(BaseModel):
     role: str
     prompt_file: str
     model: str
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
 
     @field_validator("id")
     @classmethod
@@ -299,6 +300,7 @@ def load_workspace(workspace_dir: Path | str) -> WorkspaceConfig:
                 role=agent_cfg.role,
                 model=agent_cfg.model,
                 system_prompt=prompt_text,
+                temperature=agent_cfg.temperature,
             )
         )
 

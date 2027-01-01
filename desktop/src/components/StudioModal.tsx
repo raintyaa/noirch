@@ -69,6 +69,7 @@ export function StudioModal({
   const [agentName, setAgentName] = useState("");
   const [agentRole, setAgentRole] = useState("");
   const [agentModel, setAgentModel] = useState("");
+  const [agentTemperature, setAgentTemperature] = useState("");
   const [agentPrompt, setAgentPrompt] = useState("");
   const [appliedPresetId, setAppliedPresetId] = useState<string | null>(null);
   const [appliedPresetName, setAppliedPresetName] = useState<string | null>(null);
@@ -151,6 +152,7 @@ export function StudioModal({
       setAgentName("");
       setAgentRole("");
       setAgentModel(models[0] ?? workspace.agents[0]?.model ?? "");
+      setAgentTemperature("");
       setAgentPrompt("");
       return;
     }
@@ -176,6 +178,9 @@ export function StudioModal({
         setAgentName(detail.name);
         setAgentRole(detail.role);
         setAgentModel(detail.model);
+        setAgentTemperature(
+          typeof detail.temperature === "number" ? String(detail.temperature) : "",
+        );
         setAgentPrompt(detail.system_prompt);
       })
       .catch((err: unknown) => {
@@ -217,6 +222,7 @@ export function StudioModal({
     setAgentName("");
     setAgentRole("");
     setAgentModel(models[0] ?? workspace.agents[0]?.model ?? "");
+    setAgentTemperature("");
     setAgentPrompt("");
     setAppliedPresetId(null);
     setAppliedPresetName(null);
@@ -249,18 +255,33 @@ export function StudioModal({
       setError("Agent ID, name, role, and model are required.");
       return;
     }
+    const rawTemp = agentTemperature.trim();
+    let parsedTemp: number | null = null;
+    if (rawTemp !== "") {
+      const candidate = Number(rawTemp);
+      if (Number.isNaN(candidate) || candidate < 0 || candidate > 2) {
+        setError("Temperature must be a number between 0.0 and 2.0 (or leave blank for default).");
+        return;
+      }
+      parsedTemp = candidate;
+    }
+
     setBusy(true);
     setError(null);
     try {
       if (isNew) {
         const cleanId = agentId.trim();
-        await onCreateAgent({
+        const createPayload: CreateAgentRequest = {
           id: cleanId,
           name: agentName.trim(),
           role: agentRole.trim(),
           model: agentModel.trim(),
           system_prompt: agentPrompt,
-        });
+        };
+        if (parsedTemp !== null) {
+          createPayload.temperature = parsedTemp;
+        }
+        await onCreateAgent(createPayload);
         setIsNew(false);
         setSelectedId(cleanId);
       } else if (selectedId) {
@@ -269,6 +290,7 @@ export function StudioModal({
           role: agentRole.trim(),
           model: agentModel.trim(),
           system_prompt: agentPrompt,
+          temperature: parsedTemp,
         });
       }
     } catch (err) {
@@ -592,16 +614,34 @@ export function StudioModal({
                     />
                   </div>
 
-                  <div className="field-group">
-                    <label htmlFor="studio-agent-model">Model Route (9Router)</label>
-                    <ModelPicker
-                      id="studio-agent-model"
-                      ariaLabel="Agent model"
-                      value={agentModel}
-                      models={models}
-                      disabled={busy}
-                      onChange={setAgentModel}
-                    />
+                  <div className="template-grid">
+                    <div className="field-group">
+                      <label htmlFor="studio-agent-model">Model Route (9Router)</label>
+                      <ModelPicker
+                        id="studio-agent-model"
+                        ariaLabel="Agent model"
+                        value={agentModel}
+                        models={models}
+                        disabled={busy}
+                        onChange={setAgentModel}
+                      />
+                    </div>
+                    <div className="field-group">
+                      <label htmlFor="studio-agent-temperature">Temperature (optional)</label>
+                      <input
+                        id="studio-agent-temperature"
+                        type="number"
+                        min={0}
+                        max={2}
+                        step={0.1}
+                        className="text-input"
+                        value={agentTemperature}
+                        onChange={(e) => setAgentTemperature(e.target.value)}
+                        placeholder="Provider default"
+                        aria-label="Temperature"
+                        disabled={busy}
+                      />
+                    </div>
                   </div>
 
                   <div className="field-group">

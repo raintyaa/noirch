@@ -109,6 +109,8 @@ def test_packet_includes_roster_contract_and_repair_feedback() -> None:
     assert "[System] Turn resumed." in packet.user_prompt
     assert "Repair required" in packet.user_prompt
     assert "Missing required 'target' field." in packet.user_prompt
+    assert "Context budget: 5,000 chars" in packet.user_prompt
+    assert packet.temperature is None
     assert packet.omitted_messages == 0
     assert packet.char_count == len(packet.system_prompt) + len(packet.user_prompt)
 

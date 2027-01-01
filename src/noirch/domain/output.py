@@ -11,6 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from noirch.domain.models import AgentAction
 
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\r?\n(.*?)\r?\n```\s*$", re.DOTALL | re.IGNORECASE)
+_CONTROL_BLOCK_RE = re.compile(
+    r"```noirch-control\s*\r?\n(.*?)\r?\n```[ \t]*",
+    re.DOTALL | re.IGNORECASE,
+)
 
 KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
     {
@@ -163,23 +167,52 @@ def parse_agent_output(
     sender_id: str,
     valid_agent_ids: set[str],
 ) -> AgentOutput:
-    """Parse and validate a raw agent turn response against the JSON contract."""
-    candidate = _extract_json_text(raw_text)
-    try:
-        parsed_obj: object = json.loads(candidate)
-    except json.JSONDecodeError as exc:
-        raise AgentOutputError(
-            f"Invalid JSON ({exc.msg} at line {exc.lineno} column {exc.colno}).",
-            raw_text=raw_text,
-        ) from exc
+    """Parse either free-form Markdown + trailing `noirch-control` block or legacy JSON."""
+    control_matches = list(_CONTROL_BLOCK_RE.finditer(raw_text))
+    if control_matches:
+        match = control_matches[-1]
+        markdown_body = (raw_text[: match.start()] + raw_text[match.end() :]).strip()
+        control_json = match.group(1).strip()
+        try:
+            parsed_obj: object = json.loads(control_json)
+        except json.JSONDecodeError as exc:
+            raise AgentOutputError(
+                f"Invalid JSON in noirch-control block ({exc.msg} at line {exc.lineno} "
+                f"column {exc.colno}).",
+                raw_text=raw_text,
+            ) from exc
 
-    if not isinstance(parsed_obj, dict):
-        raise AgentOutputError(
-            "Expected a single JSON object matching {reply, action, target, artifacts}.",
-            raw_text=raw_text,
-        )
+        if not isinstance(parsed_obj, dict):
+            raise AgentOutputError(
+                "Expected a single JSON object inside the ```noirch-control``` block.",
+                raw_text=raw_text,
+            )
 
-    payload = cast(dict[str, object], parsed_obj)
+        payload = dict(cast(dict[str, object], parsed_obj))
+        raw_reply = payload.get("reply")
+        if markdown_body:
+            if not isinstance(raw_reply, str) or not raw_reply.strip():
+                payload["reply"] = markdown_body
+            else:
+                # Prefer the full free-form Markdown body so prose is never clipped by a short note.
+                payload["reply"] = markdown_body
+    else:
+        candidate = _extract_json_text(raw_text)
+        try:
+            parsed_obj = json.loads(candidate)
+        except json.JSONDecodeError as exc:
+            raise AgentOutputError(
+                f"Invalid JSON ({exc.msg} at line {exc.lineno} column {exc.colno}).",
+                raw_text=raw_text,
+            ) from exc
+
+        if not isinstance(parsed_obj, dict):
+            raise AgentOutputError(
+                "Expected a single JSON object matching {reply, action, target, artifacts}.",
+                raw_text=raw_text,
+            )
+
+        payload = cast(dict[str, object], parsed_obj)
     try:
         output = AgentOutput.model_validate(payload)
     except ValidationError as exc:

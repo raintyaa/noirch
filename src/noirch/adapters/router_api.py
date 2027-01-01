@@ -192,8 +192,9 @@ class RouterAPIAdapter:
                 {"role": "system", "content": packet.system_prompt},
                 {"role": "user", "content": packet.user_prompt},
             ],
-            "temperature": 0.2,
         }
+        if packet.temperature is not None:
+            request_body["temperature"] = packet.temperature
         max_attempts = 1 + len(self._retry_delays)
         last_error = TurnError(
             kind=AdapterErrorKind.PROVIDER_ERROR,

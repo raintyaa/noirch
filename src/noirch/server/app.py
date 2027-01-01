@@ -205,6 +205,7 @@ def create_app(
                 role=body.role,
                 model=body.model,
                 system_prompt=body.system_prompt,
+                temperature=body.temperature,
             )
         except FileExistsError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -220,6 +221,8 @@ def create_app(
                 role=body.role,
                 model=body.model,
                 system_prompt=body.system_prompt,
+                temperature=body.temperature,
+                update_temperature="temperature" in body.model_fields_set,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -1017,6 +1017,7 @@ describe("App workbench (Warm Graphite Studio)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Scriptwriter" }));
 
+    expect(screen.getByLabelText("Temperature")).toBeInTheDocument();
     expect((screen.getByLabelText("Agent ID") as HTMLInputElement).value).toBe("scriptwriter");
     expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("Scriptwriter");
     expect((screen.getByLabelText("Role") as HTMLInputElement).value).toContain("short-form scripts");

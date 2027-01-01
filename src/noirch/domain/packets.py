@@ -20,13 +20,18 @@ _TRUNCATION_MARKER = "... [truncated]"
 
 _JSON_CONTRACT_INSTRUCTIONS = (
     "Response contract (mandatory):\n"
-    "Respond with exactly ONE JSON object matching this schema:\n"
+    "Write your full natural Markdown reply freely first (headings, code blocks, quotes, "
+    "tables — NO JSON escaping needed!). Then end your response with EXACTLY ONE compact "
+    "`noirch-control` block:\n"
+    "```noirch-control\n"
     "{\n"
-    '  "reply": "<message visible to the channel>",\n'
     '  "action": "assign" | "reply" | "transfer" | "ask_human" | "final",\n'
     '  "target": "<teammate_id or null>",\n'
     '  "artifacts": [{ "name": "<plain filename>", "content": "<file contents>" }]\n'
     "}\n"
+    "```\n"
+    "(Legacy single-JSON `{reply, action, target, artifacts}` is also accepted, "
+    "but free-form Markdown + `noirch-control` is strongly preferred for rich replies.)\n"
     "- Use `assign` to delegate a subtask or ask a teammate to challenge/review your draft "
     "(`target` required, `artifacts` empty).\n"
     "- Use `transfer` to hand off task ownership (`target` required, `artifacts` empty).\n"
@@ -44,14 +49,15 @@ _JSON_CONTRACT_INSTRUCTIONS = (
 
 _TOOL_HARNESS_INSTRUCTIONS = (
     "Native coding tool harness (enabled):\n"
-    "You may also invoke workspace tools with:\n"
+    "To invoke workspace tools, write a brief status line followed by:\n"
+    "```noirch-control\n"
     "{\n"
-    '  "reply": "<brief status of what you are checking or changing>",\n'
     '  "action": "tool",\n'
     '  "target": null,\n'
     '  "artifacts": [],\n'
     '  "tool_calls": [{ "tool": "<tool_name>", "args": { ... } }]\n'
     "}\n"
+    "```\n"
     "Available tools (paths must be relative to the project root):\n"
     "- list_dir(path='.', max_depth=2)\n"
     "- read_file(path, start_line=1, end_line=300)\n"
@@ -175,6 +181,7 @@ def build_context_packet(
         f"Task: {task.id} | Owner: {task.owner_agent_id} | "
         f"Turn: {task.turn_count}/{limits.max_turns_per_task} | "
         f"Hop: {task.hop_count}/{limits.max_hops_per_request}",
+        f"Context budget: {limits.packet_char_budget:,} chars (system: {len(system_prompt):,})",
     ]
     if repair_feedback is not None and repair_feedback.strip():
         header_parts.append(
@@ -239,4 +246,5 @@ def build_context_packet(
         user_prompt=user_prompt,
         char_count=char_count,
         omitted_messages=omitted_messages,
+        temperature=agent.temperature,
     )

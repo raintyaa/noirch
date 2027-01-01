@@ -111,6 +111,7 @@ class AgentSpec:
     role: str
     model: str
     system_prompt: str
+    temperature: float | None = None
 
 
 @dataclass(frozen=True)
@@ -225,3 +226,4 @@ class ContextPacket:
     user_prompt: str
     char_count: int
     omitted_messages: int
+    temperature: float | None = None

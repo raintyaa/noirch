@@ -242,3 +242,33 @@ async def test_pre_cancelled_event_skips_http_call() -> None:
     assert not res.ok and res.error is not None
     assert res.error.kind is AdapterErrorKind.CANCELLED
     assert calls == 0
+
+
+@pytest.mark.asyncio
+async def test_temperature_omitted_by_default_and_sent_when_configured() -> None:
+    seen_bodies: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"reply":"ok","action":"final"}'}}]},
+        )
+
+    adapter = RouterAPIAdapter(_config(), transport=httpx.MockTransport(handler))
+    await adapter.run_turn(_packet(), asyncio.Event())
+    assert "temperature" not in seen_bodies[0]
+
+    warm_packet = ContextPacket(
+        channel_id="ch-1",
+        task_id="task-1",
+        agent_id="strategist",
+        model="ag/gemini-4-argon-high",
+        system_prompt="You write scripts.",
+        user_prompt="Brainstorm hooks.",
+        char_count=35,
+        omitted_messages=0,
+        temperature=0.7,
+    )
+    await adapter.run_turn(warm_packet, asyncio.Event())
+    assert seen_bodies[1]["temperature"] == 0.7

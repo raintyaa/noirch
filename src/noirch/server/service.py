@@ -431,7 +431,14 @@ class OrchestratorService:
             packet_char_budget=ws.limits.packet_char_budget,
             turn_timeout_seconds=ws.limits.turn_timeout_seconds,
             agents=[
-                AgentSummary(id=a.id, name=a.name, role=a.role, model=a.model) for a in ws.agents
+                AgentSummary(
+                    id=a.id,
+                    name=a.name,
+                    role=a.role,
+                    model=a.model,
+                    temperature=a.temperature,
+                )
+                for a in ws.agents
             ],
             tools=ToolPermissionsSchema(
                 enabled=ws.tools.enabled,
@@ -617,6 +624,7 @@ class OrchestratorService:
             model=detail.model,
             prompt_file=detail.prompt_file,
             system_prompt=detail.system_prompt,
+            temperature=detail.temperature,
         )
 
     def create_agent(
@@ -627,6 +635,7 @@ class OrchestratorService:
         role: str,
         model: str,
         system_prompt: str,
+        temperature: float | None = None,
     ) -> WorkspaceResponse:
         updated = editor_save_agent(
             self._workspace.root_dir,
@@ -635,6 +644,7 @@ class OrchestratorService:
             role=role,
             model=model,
             system_prompt=system_prompt,
+            temperature=temperature,
             is_new=True,
         )
         return self._apply_reloaded_workspace(updated)
@@ -647,6 +657,8 @@ class OrchestratorService:
         role: str | None = None,
         model: str | None = None,
         system_prompt: str | None = None,
+        temperature: float | None = None,
+        update_temperature: bool = False,
     ) -> WorkspaceResponse:
         updated = editor_update_agent_partial(
             self._workspace.root_dir,
@@ -655,6 +667,8 @@ class OrchestratorService:
             role=role,
             model=model,
             system_prompt=system_prompt,
+            temperature=temperature,
+            update_temperature=update_temperature,
         )
         return self._apply_reloaded_workspace(updated)
 

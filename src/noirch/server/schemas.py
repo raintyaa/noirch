@@ -20,6 +20,7 @@ class AgentSummary(BaseModel):
     name: str
     role: str
     model: str
+    temperature: float | None = None
 
 
 class ToolPermissionsSchema(BaseModel):
@@ -68,6 +69,7 @@ class AgentDetailResponse(BaseModel):
     model: str
     prompt_file: str
     system_prompt: str
+    temperature: float | None = None
 
 
 class RolePresetResponse(BaseModel):
@@ -85,6 +87,7 @@ class CreateAgentRequest(BaseModel):
     role: str = Field(min_length=1)
     model: str = Field(min_length=1)
     system_prompt: str = Field(default="")
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
 
 
 class UpdateAgentRequest(BaseModel):
@@ -92,6 +95,7 @@ class UpdateAgentRequest(BaseModel):
     role: str | None = None
     model: str | None = None
     system_prompt: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
 
 
 class UpdateWorkspaceSettingsRequest(BaseModel):
